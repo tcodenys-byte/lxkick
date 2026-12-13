@@ -8,6 +8,7 @@
  */
 #include "../engine/kick_engine.h"
 #include "../engine/kick_seq.h"
+#include "../engine/kick_presets.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -118,6 +119,22 @@ int main(void)
 				free(l); free(r);
 			}
 		CHECK(bad == 0, "all parameters at min/max render finite audio");
+	}
+
+	/* factory presets: finite, audible, and a kick (under 1.5 s) */
+	{
+		int bad = 0;
+		for(int p=0; p<lxk_numFactoryPresets; p++)
+		{
+			uint8_t raw[KP_NUM]; lxk_presetValues(p, raw);
+			int params[2*KP_NUM+1]; for(int i=0;i<KP_NUM;i++){ params[2*i]=i; params[2*i+1]=raw[i]; } params[2*KP_NUM] = -1;
+			float *l,*r; int n = renderHit(48000, params, &l, &r, 20);
+			Stats s = analyse(l, n, 48000);
+			printf("   preset %-12s peak %.3f length %4.0f ms\n", lxk_factoryPresets[p].name, s.peak, s.lenMs);
+			if(s.nan || s.peak < 0.1f || s.peak > 1.f || s.lenMs > 1500.f) bad++;
+			free(l); free(r);
+		}
+		CHECK(bad == 0, "%d factory presets render a kick", lxk_numFactoryPresets);
 	}
 
 	/* a few sound variations to listen to */

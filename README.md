@@ -30,6 +30,16 @@ None of the other drums, the FX bus or the rest of the machine are included.
 
 ## Using it
 
+**Presets.** The bar at the top shows the current preset; `*` means it was
+changed since it was loaded or saved.
+
+- **< >** step through the 12 factory kicks and then your own presets.
+- **SAVE** stores the current sound as a `.lxkick` file, **LOAD** opens one
+  (clicking the name does the same). Your presets live in
+  `Documents\lxkick\Presets` and show up in the **< >** list.
+- A preset holds the sound (all 35 parameters). The sequencer pattern belongs
+  to the project, so browsing presets keeps your groove.
+
 **Sound.** The eight panels are the eight menu pages the LXR has for its kick:
 OSC, AMP EG, PITCH / VELO, FM, TRANSIENT, FILTER, LFO and MIX, with the same
 parameters and value ranges. The defaults are the LXR init kit, except that
@@ -39,7 +49,6 @@ velocity → volume is on.
   or double-click to reset it.
 - **V.Dest / V.Amt** route step or MIDI velocity to any parameter; **LFO Dest**
   routes the LFO. Both modulate around the knob value, as on the LXR.
-- **TRIGGER** plays the kick.
 - **RANDOM SOUND** rolls new settings in ranges that still give a kick (low
   pitch, mostly sine, sensible decay and pitch sweep, sometimes FM, a
   transient, filter colour, LFO or bit reduction). Volume, Pan and Vel>Vol are

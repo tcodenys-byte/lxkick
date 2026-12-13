@@ -25,6 +25,7 @@ enum LxKickPluginParams
 };
 
 #define LXKICK_STATE_PATTERN "pattern"
+#define LXKICK_STATE_PRESET  "preset"
 
 static inline float lxkRawToPlugin(int id, int raw)
 {

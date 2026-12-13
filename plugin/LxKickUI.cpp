@@ -10,6 +10,18 @@
  */
 #include "DistrhoUI.hpp"
 #include "LxKickParams.hpp"
+#include "kick_presets.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#ifdef _WIN32
+#include <windows.h>
+#include <shlobj.h>
+#include <commdlg.h>
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -63,7 +75,8 @@ enum StepField { SF_VEL, SF_PROB, SF_NOTE, SF_FLAM, SF_SHIFT, SF_L1T, SF_L1V, SF
 const char* const kStepFieldNames[SF_COUNT] = { "Velocity", "Prob", "Note", "Flam", "Shift", "Lock 1", "Value 1", "Lock 2", "Value 2" };
 const char* const kFlamNames[6] = { "off", "x2", "x3", "x4", "x6", "x8" };
 
-enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL, C_RAND_SOUND, C_RAND_SEQ };
+enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL, C_RAND_SOUND, C_RAND_SEQ,
+                C_PRE_PREV, C_PRE_NEXT, C_PRE_NAME, C_PRE_SAVE, C_PRE_LOAD };
 
 struct Ctrl {
     CtrlKind kind;
@@ -110,6 +123,7 @@ public:
         fParams[kParamCurStep]   = -1.f;
 
         lxkseq_initPattern(&fPattern);
+        scanPresets();
         buildLayout();
     }
 
@@ -129,6 +143,20 @@ protected:
 
     void stateChanged(const char* key, const char* value) override
     {
+        if (std::strcmp(key, LXKICK_STATE_PRESET) == 0)
+        {
+            std::string v(value);
+            fPresetModified = v.size() >= 2 && v.compare(v.size() - 2, 2, "\n*") == 0;
+            fPresetName = fPresetModified ? v.substr(0, v.size() - 2) : v;
+            scanPresets();
+            fPresetIndex = findPreset(fPresetName, std::string());
+            if (fPresetIndex < 0)
+                for (size_t i = 0; i < fPresetList.size(); ++i)
+                    if (fPresetList[i].factory < 0 && fPresetList[i].name == fPresetName)
+                        fPresetIndex = (int)i;
+            repaint();
+            return;
+        }
         if (std::strcmp(key, LXKICK_STATE_PATTERN) != 0)
             return;
         LxkPattern p;
@@ -180,9 +208,17 @@ protected:
             }
         }
 
-        // header trigger pad
-        fCtrls.push_back({ C_TRIG, 0, kW - kMargin - 96.f, 12.f, 96.f, 32.f });
-        fCtrls.push_back({ C_RAND_SOUND, 0, kW - kMargin - 96.f - 8.f - 124.f, 12.f, 124.f, 32.f });
+        // header: preset bar in the middle, random sound next to the badge
+        {
+            const float y = 12.f, h = 32.f;
+            float x = 306.f;
+            fCtrls.push_back({ C_PRE_PREV, 0, x, y, 32.f, h });  x += 36.f;
+            fCtrls.push_back({ C_PRE_NAME, 0, x, y, 250.f, h }); x += 254.f;
+            fCtrls.push_back({ C_PRE_NEXT, 0, x, y, 32.f, h });  x += 44.f;
+            fCtrls.push_back({ C_PRE_SAVE, 0, x, y, 62.f, h });  x += 68.f;
+            fCtrls.push_back({ C_PRE_LOAD, 0, x, y, 62.f, h });
+        }
+        fCtrls.push_back({ C_RAND_SOUND, 0, kW - kMargin - 92.f - 10.f - 124.f, 12.f, 124.f, 32.f });
 
         // sequencer: page buttons, lane settings, tools
         const float sx = kMargin, sw = kW - 2 * kMargin;
@@ -323,6 +359,8 @@ protected:
             return;
         fParams[id] = v;
         setParameterValue((uint32_t)id, v);
+        if (id < KP_NUM && ! fApplyingPreset)
+            setPresetModified(true);
         repaint();
     }
 
@@ -633,13 +671,15 @@ protected:
         rect(kMargin + 104.f, 14.f, 1.5f, 32.f);
         fillColor(kText);
         fill();
-        // small dark display with the maker
+        label(kMargin + 116.f, 24.f, "KICK VOICE +", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 116.f, 38.f, "SEQUENCER", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+
+        // [byte] badge, top right
         beginPath();
-        roundedRect(kMargin + 118.f, 13.f, 92.f, 34.f, 4.f);
+        roundedRect(kW - kMargin - 92.f, 12.f, 92.f, 32.f, 4.f);
         fillColor(kDisplay);
         fill();
-        label(kMargin + 164.f, 30.f, "[byte]", 17.f, Color(220, 220, 220), ALIGN_CENTER | ALIGN_MIDDLE);
-        label(kW - kMargin - 240.f, 28.f, "kick voice + sequencer lane from the open source LXR-02 firmware", 11.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
+        label(kW - kMargin - 46.f, 28.f, "[byte]", 17.f, Color(220, 220, 220), ALIGN_CENTER | ALIGN_MIDDLE);
 
         // sound sections
         for (const Section& s : fSections)
@@ -699,8 +739,39 @@ protected:
                 }
                 break; }
             case C_TRIG:
-                drawButton(c, "TRIGGER", fTrigDown, true);
                 break;
+            case C_PRE_PREV:
+                drawButton(c, "<", false, true);
+                break;
+            case C_PRE_NEXT:
+                drawButton(c, ">", false, true);
+                break;
+            case C_PRE_SAVE:
+                drawButton(c, "SAVE", false, true);
+                break;
+            case C_PRE_LOAD:
+                drawButton(c, "LOAD", false, true);
+                break;
+            case C_PRE_NAME: {
+                beginPath();
+                roundedRect(c.x, c.y, c.w, c.h, 4.f);
+                fillColor(kDisplay);
+                fill();
+                std::string n = fPresetName + (fPresetModified ? " *" : "");
+                if (n.size() > 26) n = n.substr(0, 25) + "~";
+                save();
+                scissor(c.x + 4.f, c.y, c.w - 8.f, c.h);
+                fontSize(16.f);
+                fillColor(kAmber);
+                textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+                text(c.x + c.w * 0.5f, c.y + c.h * 0.5f + 1.f, n.c_str(), nullptr);
+                restore();
+                if (fPresetIndex >= 0)
+                {
+                    std::snprintf(buf, sizeof(buf), "%d/%d", fPresetIndex + 1, (int)fPresetList.size());
+                    label(c.x + c.w - 6.f, c.y + c.h - 7.f, buf, 8.5f, Color(150, 110, 50), ALIGN_RIGHT | ALIGN_MIDDLE);
+                }
+                break; }
             case C_CLEAR:
                 drawButton(c, "Clear", false, true);
                 break;
@@ -826,6 +897,20 @@ protected:
             randomizeSound();
             return true;
 
+        case C_PRE_PREV:
+            stepPreset(-1);
+            return true;
+        case C_PRE_NEXT:
+            stepPreset(+1);
+            return true;
+        case C_PRE_SAVE:
+            browse(true);
+            return true;
+        case C_PRE_NAME:
+        case C_PRE_LOAD:
+            browse(false);
+            return true;
+
         case C_RAND_SEQ:
             randomizeSequence();
             return true;
@@ -864,6 +949,226 @@ protected:
         setCtrlValue(c, ctrlValue(c) + dir);
         if (c.kind == C_PARAM) editParameter((uint32_t)c.id, false);
         return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // presets: the 35 sound parameters. Factory presets first, then the
+    // *.lxkick files of the user preset folder (Documents/lxkick/Presets).
+
+    struct PresetEntry { std::string name; std::string path; int factory; };
+
+    static std::filesystem::path presetDir()
+    {
+        std::filesystem::path base;
+       #ifdef _WIN32
+        wchar_t docs[MAX_PATH];
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, docs)))
+            base = docs;
+        else if (const wchar_t* home = _wgetenv(L"USERPROFILE"))
+            base = std::filesystem::path(home) / L"Documents";
+       #else
+        if (const char* home = std::getenv("HOME"))
+            base = std::filesystem::path(home) / "Documents";
+       #endif
+        return base / "lxkick" / "Presets";
+    }
+
+    static std::string pathToUtf8(const std::filesystem::path& p)
+    {
+        const auto u = p.u8string();
+        return std::string(u.begin(), u.end());
+    }
+
+    void scanPresets()
+    {
+        fPresetList.clear();
+        for (int i = 0; i < lxk_numFactoryPresets; ++i)
+            fPresetList.push_back({ lxk_factoryPresets[i].name, std::string(), i });
+
+        std::vector<PresetEntry> user;
+        std::error_code ec;
+        const std::filesystem::path dir = presetDir();
+        for (auto it = std::filesystem::directory_iterator(dir, ec); ! ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+        {
+            if (! it->is_regular_file(ec) || it->path().extension() != ".lxkick")
+                continue;
+            user.push_back({ pathToUtf8(it->path().stem()), pathToUtf8(it->path()), -1 });
+        }
+        std::sort(user.begin(), user.end(), [](const PresetEntry& a, const PresetEntry& b) {
+            std::string x = a.name, y = b.name;
+            std::transform(x.begin(), x.end(), x.begin(), ::tolower);
+            std::transform(y.begin(), y.end(), y.begin(), ::tolower);
+            return x < y; });
+        fPresetList.insert(fPresetList.end(), user.begin(), user.end());
+    }
+
+    int findPreset(const std::string& name, const std::string& path)
+    {
+        for (size_t i = 0; i < fPresetList.size(); ++i)
+        {
+            if (! path.empty() ? fPresetList[i].path == path
+                               : (fPresetList[i].factory >= 0 && fPresetList[i].name == name))
+                return (int)i;
+        }
+        return -1;
+    }
+
+    void applyRaw(const uint8_t raw[KP_NUM])
+    {
+        fApplyingPreset = true;
+        for (int i = 0; i < KP_NUM; ++i)
+            setRaw(i, raw[i]);
+        fApplyingPreset = false;
+    }
+
+    bool readPresetFile(const std::string& path, uint8_t raw[KP_NUM])
+    {
+        std::ifstream in(std::filesystem::u8path(path));
+        if (! in)
+            return false;
+        std::string line;
+        if (! std::getline(in, line) || line.rfind("lxkick-preset", 0) != 0)
+            return false;
+        for (int i = 0; i < KP_NUM; ++i)
+            raw[i] = lxk_params[i].defRaw;
+        while (std::getline(in, line))
+        {
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            const std::string key = line.substr(0, eq);
+            const int value = std::atoi(line.c_str() + eq + 1);
+            for (int i = 0; i < KP_NUM; ++i)
+                if (key == lxk_params[i].symbol)
+                    raw[i] = (uint8_t)std::max(0, std::min((int)lxk_params[i].maxRaw, value));
+        }
+        return true;
+    }
+
+    bool writePresetFile(const std::string& path)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+        std::ofstream out(std::filesystem::u8path(path), std::ios::trunc);
+        if (! out)
+            return false;
+        out << "lxkick-preset 1\n";
+        for (int i = 0; i < KP_NUM; ++i)
+            out << lxk_params[i].symbol << "=" << lxkPluginToRaw(i, fParams[i]) << "\n";
+        return (bool)out;
+    }
+
+    void setPresetName(const std::string& name, bool modified)
+    {
+        fPresetName = name;
+        fPresetModified = modified;
+        setState(LXKICK_STATE_PRESET, (name + (modified ? "\n*" : "")).c_str());
+        repaint();
+    }
+
+    void setPresetModified(bool modified)
+    {
+        if (fPresetModified != modified)
+            setPresetName(fPresetName, modified);
+    }
+
+    void loadPreset(int index)
+    {
+        if (index < 0 || index >= (int)fPresetList.size())
+            return;
+        const PresetEntry e = fPresetList[index];
+        uint8_t raw[KP_NUM];
+        if (e.factory >= 0)
+            lxk_presetValues(e.factory, raw);
+        else if (! readPresetFile(e.path, raw))
+            return;
+        applyRaw(raw);
+        fPresetIndex = index;
+        setPresetName(e.name, false);
+    }
+
+    void stepPreset(int dir)
+    {
+        const std::string curPath = (fPresetIndex >= 0 && fPresetIndex < (int)fPresetList.size()) ? fPresetList[fPresetIndex].path : std::string();
+        scanPresets();
+        int idx = findPreset(fPresetName, curPath);
+        const int n = (int)fPresetList.size();
+        idx = idx < 0 ? (dir > 0 ? 0 : n - 1) : (idx + dir + n) % n;
+        loadPreset(idx);
+    }
+
+    void browse(bool saving)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(presetDir(), ec);
+        fBrowseSaving = saving;
+        const std::string defName = fPresetName.empty() ? std::string("My Kick") : fPresetName;
+
+       #ifdef _WIN32
+        // the standard Windows dialog, with a .lxkick filter, the current name
+        // filled in and a prompt before overwriting
+        std::wstring dir = presetDir().wstring();
+        std::vector<wchar_t> file(32768, 0);
+        if (saving)
+        {
+            const std::wstring wname = std::filesystem::u8path(defName).wstring();
+            std::wstring safe;
+            for (wchar_t ch : wname)
+                safe += (wcschr(L"\\/:*?\"<>|", ch) != nullptr) ? L'_' : ch;
+            wcsncpy(file.data(), safe.c_str(), file.size() - 1);
+        }
+        OPENFILENAMEW ofn;
+        std::memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = (HWND)getWindow().getNativeWindowHandle();
+        ofn.lpstrFilter = L"lxkick preset (*.lxkick)\0*.lxkick\0All files (*.*)\0*.*\0";
+        ofn.lpstrFile = file.data();
+        ofn.nMaxFile = (DWORD)file.size();
+        ofn.lpstrInitialDir = dir.c_str();
+        ofn.lpstrDefExt = L"lxkick";
+        ofn.lpstrTitle = saving ? L"Save lxkick preset" : L"Load lxkick preset";
+        ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+                  | (saving ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        const BOOL ok = saving ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+        if (ok)
+            uiFileBrowserSelected(pathToUtf8(std::filesystem::path(file.data())).c_str());
+       #else
+        fBrowseDir = pathToUtf8(presetDir());
+        fBrowseName = defName + ".lxkick";
+        FileBrowserOptions opts;
+        opts.saving = saving;
+        opts.startDir = fBrowseDir.c_str();
+        opts.defaultName = saving ? fBrowseName.c_str() : nullptr;
+        opts.title = saving ? "Save lxkick preset" : "Load lxkick preset";
+        openFileBrowser(opts);
+       #endif
+    }
+
+    void uiFileBrowserSelected(const char* filename) override
+    {
+        if (filename == nullptr || filename[0] == '\0')
+            return;
+        std::string path(filename);
+        if (fBrowseSaving)
+        {
+            if (std::filesystem::u8path(path).extension() != ".lxkick")
+                path += ".lxkick";
+            if (! writePresetFile(path))
+                return;
+            scanPresets();
+            fPresetIndex = findPreset("", pathToUtf8(std::filesystem::u8path(path)));
+            setPresetName(pathToUtf8(std::filesystem::u8path(path).stem()), false);
+        }
+        else
+        {
+            uint8_t raw[KP_NUM];
+            if (! readPresetFile(path, raw))
+                return;
+            applyRaw(raw);
+            scanPresets();
+            fPresetIndex = findPreset("", pathToUtf8(std::filesystem::u8path(path)));
+            setPresetName(pathToUtf8(std::filesystem::u8path(path).stem()), false);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -942,6 +1247,7 @@ protected:
         // mix: sometimes bit reduction, always some drive
         setRaw(KP_DECIMATION, chance(80) ? 127 : rnd(45, 120));
         setRaw(KP_DRIVE, rnd(0, 100));
+        setPresetModified(true);
         repaint();
     }
 
@@ -984,6 +1290,14 @@ private:
     int fLastClickCtrl = -1;
     uint fLastClickTime = 0;
     bool fTrigDown = false;
+
+    std::vector<PresetEntry> fPresetList;
+    int fPresetIndex = 0;
+    std::string fPresetName = "Init Kit";
+    bool fPresetModified = false;
+    bool fApplyingPreset = false;
+    bool fBrowseSaving = false;
+    std::string fBrowseDir, fBrowseName;
     std::mt19937 fRng { (unsigned)std::chrono::steady_clock::now().time_since_epoch().count() };
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LxKickUI)

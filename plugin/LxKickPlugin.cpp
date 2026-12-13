@@ -14,7 +14,9 @@
 
 #include "kick_engine.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <cmath>
 #include <mutex>
 #include <string>
@@ -25,7 +27,7 @@ class LxKickPlugin : public Plugin
 {
 public:
     LxKickPlugin()
-        : Plugin(kParamCount, 0, 1)
+        : Plugin(kParamCount, 0, 2)
     {
         lxk_init(&fEngine, (float)getSampleRate());
         lxkseq_init(&fSeq);
@@ -184,6 +186,14 @@ protected:
 
     void initState(uint32_t index, State& state) override
     {
+        if (index == 1)
+        {
+            state.key = LXKICK_STATE_PRESET;
+            state.label = "Preset Name";
+            state.defaultValue = "Init Kit";
+            state.hints = kStateIsHostReadable;
+            return;
+        }
         if (index != 0)
             return;
         LxkPattern def;
@@ -198,6 +208,11 @@ protected:
 
     String getState(const char* key) const override
     {
+        if (std::strcmp(key, LXKICK_STATE_PRESET) == 0)
+        {
+            std::lock_guard<std::mutex> lock(fPatternMutex);
+            return String(fPresetName.c_str());
+        }
         if (std::strcmp(key, LXKICK_STATE_PATTERN) != 0)
             return String();
         std::lock_guard<std::mutex> lock(fPatternMutex);
@@ -206,6 +221,12 @@ protected:
 
     void setState(const char* key, const char* value) override
     {
+        if (std::strcmp(key, LXKICK_STATE_PRESET) == 0)
+        {
+            std::lock_guard<std::mutex> lock(fPatternMutex);
+            fPresetName = value;
+            return;
+        }
         if (std::strcmp(key, LXKICK_STATE_PATTERN) != 0)
             return;
         LxkPattern p;
@@ -430,6 +451,7 @@ private:
 
     mutable std::mutex fPatternMutex;
     std::string fPatternStr;
+    std::string fPresetName { "Init Kit" };
     LxkPattern fPending;
     std::atomic<bool> fPatternPending { false };
 

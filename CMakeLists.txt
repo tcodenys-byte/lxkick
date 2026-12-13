@@ -39,8 +39,10 @@ endif()
 
 dpf_add_plugin(lxkick
   TARGETS ${LXKICK_TARGETS}
+  USE_FILE_BROWSER
   FILES_COMMON
     engine/kick_params.c
+    engine/kick_presets.c
     engine/kick_seq.c
   FILES_DSP
     plugin/LxKickPlugin.cpp
@@ -64,6 +66,7 @@ if(LXKICK_BUILD_TESTS)
   add_executable(lxkick_render_test
     tests/render_test.c
     engine/kick_params.c
+    engine/kick_presets.c
     engine/kick_seq.c
     ${LXKICK_ENGINE_SOURCES})
   target_include_directories(lxkick_render_test PRIVATE engine engine/lxr)
