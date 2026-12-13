@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-vst3:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix cmake
+
+      - name: Engine tests (native)
+        run: |
+          cmake -S . -B build-test -DLXKICK_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-test --target lxkick_render_test -j2
+          cd build-test && ./lxkick_render_test
+
+      - name: Build Windows VST3
+        run: |
+          cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake-mingw64.cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win -j2
+          cd build-win/bin && zip -r ../../lxkick-windows-x64-vst3.zip lxkick.vst3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lxkick-windows-x64-vst3
+          path: lxkick-windows-x64-vst3.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: lxkick-windows-x64-vst3.zip

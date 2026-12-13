@@ -1,0 +1,878 @@
+/*
+ * LxKickUI.cpp - editor of lxkick
+ *
+ * Part of lxkick by byte.
+ * Copyright (C) 2026 byte
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * One NanoVG window: the eight sound pages of the LXR kick as knob panels and
+ * the sequencer lane (4 bars of 16 steps) with a step editor.
+ */
+#include "DistrhoUI.hpp"
+#include "LxKickParams.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+START_NAMESPACE_DISTRHO
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------------------------
+// look
+
+// colour story: warm cream panels, black knobs with orange arcs,
+// dark buttons with orange underlines, blue / rose / olive pads
+const Color kBg        (208, 203, 190);
+const Color kPanel     (221, 216, 204);
+const Color kPanelEdge (168, 163, 151);
+const Color kText      ( 52,  52,  56);
+const Color kDim       (112, 108, 100);
+const Color kAccent    (212,  96,  47);   // orange arcs and text
+const Color kAccent2   (255, 138,  60);   // bright orange underline / highlight
+const Color kTrack     (182, 177, 165);
+const Color kKnob      ( 41,  42,  46);
+const Color kButton    ( 62,  64,  69);
+const Color kButtonTxt (236, 234, 228);
+const Color kPadOff    (200, 195, 183);
+const Color kPadBeat   (190, 185, 172);
+const Color kPadEdge   ( 62,  70,  75);
+const Color kPadBlue   (113, 145, 159);
+const Color kPadRose   (157, 112, 113);
+const Color kPadOlive  (157, 150, 113);
+const Color kDisplay   ( 20,  21,  23);
+const Color kAmber     (240, 160,  48);
+
+constexpr float kW = DISTRHO_UI_DEFAULT_WIDTH;
+constexpr float kH = DISTRHO_UI_DEFAULT_HEIGHT;
+constexpr float kMargin = 12.f;
+constexpr float kCellW = 52.f;
+constexpr float kCellH = 78.f;
+constexpr float kSecPad = 8.f;
+constexpr float kSecTitle = 20.f;
+
+constexpr float kSeqY = 282.f;
+constexpr float kSeqH = kH - kSeqY - kMargin;
+
+// step editor fields
+enum StepField { SF_VEL, SF_PROB, SF_NOTE, SF_FLAM, SF_SHIFT, SF_L1T, SF_L1V, SF_L2T, SF_L2V, SF_COUNT };
+const char* const kStepFieldNames[SF_COUNT] = { "Velocity", "Prob", "Note", "Flam", "Shift", "Lock 1", "Value 1", "Lock 2", "Value 2" };
+const char* const kFlamNames[6] = { "off", "x2", "x3", "x4", "x6", "x8" };
+
+enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL };
+
+struct Ctrl {
+    CtrlKind kind;
+    int id;
+    float x, y, w, h;
+    bool hit(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+};
+
+struct Section {
+    const char* name;
+    float x, y, w, h;
+};
+
+} // namespace
+
+class LxKickUI : public UI
+{
+public:
+    LxKickUI()
+        : UI(DISTRHO_UI_DEFAULT_WIDTH, DISTRHO_UI_DEFAULT_HEIGHT)
+    {
+        loadSharedResources();
+        fFont = findFont(NANOVG_DEJAVU_SANS_TTF);
+
+        fScale = (float)getScaleFactor();
+        if (fScale < 0.5f) fScale = 1.f;
+        if (std::fabs(fScale - 1.f) > 0.001f)
+        {
+            setGeometryConstraints((uint)(kW * fScale), (uint)(kH * fScale), true);
+            setSize((uint)(kW * fScale), (uint)(kH * fScale));
+        }
+        else
+        {
+            setGeometryConstraints((uint)kW, (uint)kH, true);
+        }
+
+        for (int i = 0; i < KP_NUM; ++i)
+            fParams[i] = lxkRawToPlugin(i, lxk_params[i].defRaw);
+        fParams[kParamSeqLength] = 16.f;
+        fParams[kParamShuffle]   = 0.f;
+        fParams[kParamSeqOn]     = 1.f;
+        fParams[kParamNotePitch] = 0.f;
+        fParams[kParamAudition]  = 0.f;
+        fParams[kParamCurStep]   = -1.f;
+
+        lxkseq_initPattern(&fPattern);
+        buildLayout();
+    }
+
+protected:
+    // ---------------------------------------------------------------------------------------------------------
+    // DSP callbacks
+
+    void parameterChanged(uint32_t index, float value) override
+    {
+        if (index >= (uint32_t)kParamCount)
+            return;
+        if (fParams[index] == value)
+            return;
+        fParams[index] = value;
+        repaint();
+    }
+
+    void stateChanged(const char* key, const char* value) override
+    {
+        if (std::strcmp(key, LXKICK_STATE_PATTERN) != 0)
+            return;
+        LxkPattern p;
+        if (lxkseq_deserialize(&p, value))
+        {
+            fPattern = p;
+            repaint();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // layout
+
+    void buildLayout()
+    {
+        static const int rows[2][4] = {
+            { LXK_SEC_OSC, LXK_SEC_AMP, LXK_SEC_MOD, LXK_SEC_FM },
+            { LXK_SEC_TRANS, LXK_SEC_FILTER, LXK_SEC_LFO, LXK_SEC_MIX },
+        };
+        const float rowY[2] = { 56.f, 168.f };
+
+        for (int r = 0; r < 2; ++r)
+        {
+            int cells[4] = { 0, 0, 0, 0 };
+            float total = 0.f;
+            for (int s = 0; s < 4; ++s)
+            {
+                for (int i = 0; i < KP_NUM; ++i)
+                    if (lxk_params[i].section == rows[r][s])
+                        ++cells[s];
+                total += cells[s] * kCellW + 2 * kSecPad;
+            }
+            const float gap = (kW - 2 * kMargin - total) / 3.f;
+            float x = kMargin;
+            for (int s = 0; s < 4; ++s)
+            {
+                const float w = cells[s] * kCellW + 2 * kSecPad;
+                Section sec = { lxk_sectionNames[rows[r][s]], x, rowY[r], w, kSecTitle + kCellH + 6.f };
+                fSections.push_back(sec);
+                int c = 0;
+                for (int i = 0; i < KP_NUM; ++i)
+                {
+                    if (lxk_params[i].section != rows[r][s])
+                        continue;
+                    fCtrls.push_back({ C_PARAM, i, x + kSecPad + c * kCellW, rowY[r] + kSecTitle, kCellW, kCellH });
+                    ++c;
+                }
+                x += w + gap;
+            }
+        }
+
+        // header trigger pad
+        fCtrls.push_back({ C_TRIG, 0, kW - kMargin - 96.f, 12.f, 96.f, 32.f });
+
+        // sequencer: page buttons, lane settings, tools
+        const float sx = kMargin, sw = kW - 2 * kMargin;
+        for (int b = 0; b < 4; ++b)
+            fCtrls.push_back({ C_PAGE, b, sx + 12.f + b * 50.f, kSeqY + 50.f, 44.f, 28.f });
+
+        const int laneParams[4] = { kParamSeqLength, kParamShuffle, kParamSeqOn, kParamNotePitch };
+        for (int i = 0; i < 4; ++i)
+            fCtrls.push_back({ C_PARAM, laneParams[i], sx + 236.f + i * kCellW, kSeqY + 26.f, kCellW, kCellH });
+
+        fCtrls.push_back({ C_FILL,  0, sx + sw - 12.f - 168.f, kSeqY + 50.f, 80.f, 28.f });
+        fCtrls.push_back({ C_CLEAR, 0, sx + sw - 12.f - 80.f,  kSeqY + 50.f, 80.f, 28.f });
+
+        // 16 pads
+        const float padArea = sw - 24.f;
+        const float padStep = padArea / 16.f;
+        for (int i = 0; i < 16; ++i)
+            fCtrls.push_back({ C_PAD, i, sx + 12.f + i * padStep + 3.f, kSeqY + 112.f, padStep - 6.f, 92.f });
+
+        // step editor
+        for (int f = 0; f < SF_COUNT; ++f)
+            fCtrls.push_back({ C_STEP, f, sx + 96.f + f * (kCellW + 6.f), kSeqY + kSeqH - kCellH - 6.f, kCellW + 6.f, kCellH });
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // values
+
+    LxkStep& selStep() { return fPattern.steps[fSelStep]; }
+
+    void stepRange(int f, int& mn, int& mx, int& def)
+    {
+        const LxkStep& s = selStep();
+        mn = 0; def = 0;
+        switch (f)
+        {
+        case SF_VEL:   mx = 127; def = 127; break;
+        case SF_PROB:  mn = 1; mx = 100; def = 100; break;
+        case SF_NOTE:  mx = 127; def = LXK_DEFAULT_NOTE; break;
+        case SF_FLAM:  mx = 5; break;
+        case SF_SHIFT: mx = 14; def = LXK_SHIFT_CENTER; break;
+        case SF_L1T: case SF_L2T: mx = LXK_NUM_TARGETS - 1; break;
+        case SF_L1V: case SF_L2V: {
+            const int t = s.lockTarget[f == SF_L1V ? 0 : 1];
+            mx = (t > 0 && t < LXK_NUM_TARGETS) ? lxk_params[lxk_targets[t]].maxRaw : 0;
+            def = 0;
+            break; }
+        default: mx = 127; break;
+        }
+    }
+
+    int stepValue(int f)
+    {
+        const LxkStep& s = selStep();
+        switch (f)
+        {
+        case SF_VEL:   return s.volume;
+        case SF_PROB:  return s.prob;
+        case SF_NOTE:  return s.note;
+        case SF_FLAM:  return s.flam;
+        case SF_SHIFT: return s.shift;
+        case SF_L1T:   return s.lockTarget[0];
+        case SF_L1V:   return s.lockValue[0];
+        case SF_L2T:   return s.lockTarget[1];
+        case SF_L2V:   return s.lockValue[1];
+        }
+        return 0;
+    }
+
+    void setStepValue(int f, int v)
+    {
+        int mn, mx, def;
+        stepRange(f, mn, mx, def);
+        if (v < mn) v = mn;
+        if (v > mx) v = mx;
+        if (v == stepValue(f))
+            return;
+        LxkStep& s = selStep();
+        switch (f)
+        {
+        case SF_VEL:   s.volume = (uint8_t)v; break;
+        case SF_PROB:  s.prob = (uint8_t)v; break;
+        case SF_NOTE:  s.note = (uint8_t)v; break;
+        case SF_FLAM:  s.flam = (uint8_t)v; break;
+        case SF_SHIFT: s.shift = (uint8_t)v; break;
+        case SF_L1T: case SF_L2T: {
+            const int l = f == SF_L1T ? 0 : 1;
+            s.lockTarget[l] = (uint8_t)v;
+            // start the lock at the current knob value of that parameter
+            if (v > 0)
+            {
+                const int pid = lxk_targets[v];
+                s.lockValue[l] = (uint8_t)lxkPluginToRaw(pid, fParams[pid]);
+            }
+            break; }
+        case SF_L1V: s.lockValue[0] = (uint8_t)v; break;
+        case SF_L2V: s.lockValue[1] = (uint8_t)v; break;
+        }
+        sendPattern();
+    }
+
+    void sendPattern()
+    {
+        char buf[4096];
+        if (lxkseq_serialize(&fPattern, buf, sizeof(buf)) > 0)
+            setState(LXKICK_STATE_PATTERN, buf);
+        repaint();
+    }
+
+    void paramRange(int id, float& mn, float& mx, float& def)
+    {
+        if (id < KP_NUM)
+        {
+            const LxkParamInfo& p = lxk_params[id];
+            mn = p.type == LXK_T_PM63 ? -63.f : 0.f;
+            mx = p.type == LXK_T_PM63 ? 64.f : (float)p.maxRaw;
+            def = lxkRawToPlugin(id, p.defRaw);
+            return;
+        }
+        switch (id)
+        {
+        case kParamSeqLength: mn = 1; mx = 64; def = 16; break;
+        case kParamShuffle:   mn = 0; mx = 127; def = 0; break;
+        case kParamSeqOn:     mn = 0; mx = 1; def = 1; break;
+        case kParamNotePitch: mn = 0; mx = 1; def = 0; break;
+        default:              mn = 0; mx = 1; def = 0; break;
+        }
+    }
+
+    void setParam(int id, float v)
+    {
+        float mn, mx, def;
+        paramRange(id, mn, mx, def);
+        v = std::round(v);
+        if (v < mn) v = mn;
+        if (v > mx) v = mx;
+        if (v == fParams[id])
+            return;
+        fParams[id] = v;
+        setParameterValue((uint32_t)id, v);
+        repaint();
+    }
+
+    // range/value of any knob control, as floats
+    void ctrlRange(const Ctrl& c, float& mn, float& mx, float& def)
+    {
+        if (c.kind == C_PARAM)
+        {
+            paramRange(c.id, mn, mx, def);
+        }
+        else
+        {
+            int a, b, d;
+            stepRange(c.id, a, b, d);
+            mn = (float)a; mx = (float)b; def = (float)d;
+        }
+    }
+
+    float ctrlValue(const Ctrl& c)
+    {
+        return c.kind == C_PARAM ? fParams[c.id] : (float)stepValue(c.id);
+    }
+
+    void setCtrlValue(const Ctrl& c, float v)
+    {
+        if (c.kind == C_PARAM)
+            setParam(c.id, v);
+        else
+            setStepValue(c.id, (int)std::lround(v));
+    }
+
+    bool ctrlIsMenu(const Ctrl& c)
+    {
+        if (c.kind == C_PARAM)
+        {
+            if (c.id < KP_NUM)
+                return lxk_params[c.id].type == LXK_T_MENU || lxk_params[c.id].type == LXK_T_TARGET;
+            return c.id == kParamSeqOn || c.id == kParamNotePitch;
+        }
+        return c.id == SF_FLAM || c.id == SF_L1T || c.id == SF_L2T;
+    }
+
+    bool ctrlIsBipolar(const Ctrl& c)
+    {
+        if (c.kind == C_PARAM)
+            return c.id < KP_NUM && lxk_params[c.id].type == LXK_T_PM63;
+        return c.id == SF_SHIFT;
+    }
+
+    void ctrlText(const Ctrl& c, char* buf, int size, const char*& label)
+    {
+        if (c.kind == C_PARAM)
+        {
+            const int id = c.id;
+            const float v = fParams[id];
+            if (id < KP_NUM)
+            {
+                label = lxk_params[id].label;
+                lxk_formatValue(id, lxkPluginToRaw(id, v), buf, size);
+                return;
+            }
+            switch (id)
+            {
+            case kParamSeqLength: label = "Length";  std::snprintf(buf, size, "%d", (int)v); break;
+            case kParamShuffle:   label = "Shuffle"; std::snprintf(buf, size, "%d", (int)v); break;
+            case kParamSeqOn:     label = "Seq";     std::snprintf(buf, size, "%s", v > 0.5f ? "on" : "off"); break;
+            case kParamNotePitch: label = "Note>Ptch"; std::snprintf(buf, size, "%s", v > 0.5f ? "on" : "off"); break;
+            default:              label = "";        buf[0] = 0; break;
+            }
+            return;
+        }
+
+        label = kStepFieldNames[c.id];
+        const LxkStep& s = selStep();
+        const int v = stepValue(c.id);
+        switch (c.id)
+        {
+        case SF_VEL:   std::snprintf(buf, size, "%d", v); break;
+        case SF_PROB:  std::snprintf(buf, size, "%d%%", v); break;
+        case SF_NOTE: {
+            static const char* const names[12] = { "C","C#","D","D#","E","F","F#","G","G#","A","A#","B" };
+            std::snprintf(buf, size, "%s%d", names[v % 12], v / 12 - 1);
+            break; }
+        case SF_FLAM:  std::snprintf(buf, size, "%s", kFlamNames[v < 6 ? v : 0]); break;
+        case SF_SHIFT: if (v == LXK_SHIFT_CENTER) std::snprintf(buf, size, "0"); else std::snprintf(buf, size, "%+d", v - LXK_SHIFT_CENTER); break;
+        case SF_L1T: case SF_L2T: std::snprintf(buf, size, "%s", lxk_targetName(v)); break;
+        case SF_L1V: case SF_L2V: {
+            const int t = s.lockTarget[c.id == SF_L1V ? 0 : 1];
+            if (t > 0 && t < LXK_NUM_TARGETS)
+                lxk_formatValue(lxk_targets[t], v, buf, size);
+            else
+                std::snprintf(buf, size, "-");
+            break; }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // drawing
+
+    void label(float x, float y, const char* s, float size, const Color& col, int align)
+    {
+        fontSize(size);
+        fillColor(col);
+        textAlign(align);
+        text(x, y, s, nullptr);
+    }
+
+    void drawKnob(const Ctrl& c)
+    {
+        float mn, mx, def;
+        ctrlRange(c, mn, mx, def);
+        const float v = ctrlValue(c);
+        const float norm = mx > mn ? (v - mn) / (mx - mn) : 0.f;
+        const bool active = (fDrag == &c - fCtrls.data());
+        const bool disabled = (c.kind == C_STEP && (c.id == SF_L1V || c.id == SF_L2V) && mx <= 0.f);
+
+        char buf[32];
+        const char* lbl = "";
+        ctrlText(c, buf, sizeof(buf), lbl);
+
+        const float cx = c.x + c.w * 0.5f;
+        const float cy = c.y + 34.f;
+        const float r = 15.f;
+        const float a0 = 0.75f * (float)M_PI;
+        const float a1 = 2.25f * (float)M_PI;
+
+        label(cx, c.y + 10.f, lbl, 10.5f, disabled ? kTrack : kText, ALIGN_CENTER | ALIGN_MIDDLE);
+
+        // tick dots around the knob
+        if (! disabled)
+        {
+            const int ticks = (ctrlIsMenu(c) && mx - mn < 11.f) ? (int)(mx - mn) + 1 : 11;
+            for (int t = 0; t < ticks && ticks > 1; ++t)
+            {
+                const float ta = a0 + (a1 - a0) * t / (float)(ticks - 1);
+                beginPath();
+                circle(cx + std::cos(ta) * (r + 4.5f), cy + std::sin(ta) * (r + 4.5f), 0.9f);
+                fillColor(kText);
+                fill();
+            }
+        }
+
+        if (! disabled)
+        {
+            // orange value arc just outside the knob
+            float from = a0, to = a0 + (a1 - a0) * norm;
+            if (ctrlIsBipolar(c))
+            {
+                const float mid = a0 + (a1 - a0) * ((c.kind == C_STEP ? (float)LXK_SHIFT_CENTER : 0.f) - mn) / (mx - mn);
+                from = std::fmin(mid, to);
+                to = std::fmax(mid, to);
+            }
+            if (to - from > 0.01f)
+            {
+                beginPath();
+                arc(cx, cy, r + 1.5f, from, to, CW);
+                strokeColor(active ? kAccent2 : kAccent);
+                strokeWidth(2.5f);
+                lineCap(ROUND);
+                stroke();
+            }
+        }
+
+        // black knob body with a soft top light
+        beginPath();
+        circle(cx, cy, r - 2.f);
+        fillPaint(linearGradient(cx, cy - r, cx, cy + r, Color(70, 71, 76), disabled ? Color(150, 147, 140) : kKnob));
+        fill();
+        beginPath();
+        circle(cx, cy, r - 2.f);
+        strokeColor(Color(20, 20, 22));
+        strokeWidth(1.f);
+        stroke();
+
+        if (! disabled)
+        {
+            // orange pointer
+            const float pa = a0 + (a1 - a0) * norm;
+            beginPath();
+            moveTo(cx + std::cos(pa) * 3.f, cy + std::sin(pa) * 3.f);
+            lineTo(cx + std::cos(pa) * (r - 4.f), cy + std::sin(pa) * (r - 4.f));
+            strokeColor(active ? kAccent2 : kAccent);
+            strokeWidth(2.5f);
+            lineCap(ROUND);
+            stroke();
+        }
+        lineCap(BUTT);
+
+        label(cx, c.y + 63.f, buf, ctrlIsMenu(c) ? 11.5f : 12.f, disabled ? kTrack : (active ? kAccent : kText), ALIGN_CENTER | ALIGN_MIDDLE);
+    }
+
+    void drawButton(const Ctrl& c, const char* s, bool on, bool enabled)
+    {
+        beginPath();
+        roundedRect(c.x, c.y, c.w, c.h, 4.f);
+        fillPaint(linearGradient(c.x, c.y, c.x, c.y + c.h, Color(78, 80, 86), kButton));
+        fill();
+        strokeColor(Color(30, 31, 34));
+        strokeWidth(1.f);
+        stroke();
+        // orange underline, bright when on
+        beginPath();
+        roundedRect(c.x + 6.f, c.y + c.h - 6.f, c.w - 12.f, 3.f, 1.5f);
+        fillColor(on ? kAccent2 : Color(150, 82, 45));
+        fill();
+        label(c.x + c.w * 0.5f, c.y + c.h * 0.5f - 2.f, s, 11.5f,
+              on ? kAccent2 : (enabled ? kButtonTxt : Color(140, 140, 140)), ALIGN_CENTER | ALIGN_MIDDLE);
+    }
+
+    void drawPad(const Ctrl& c)
+    {
+        const int step = fPage * 16 + c.id;
+        const LxkStep& s = fPattern.steps[step];
+        const int len = std::max(1, std::min(64, (int)(fParams[kParamSeqLength] + 0.5f)));
+        const int cur = (int)fParams[kParamCurStep];
+
+        const bool locked = s.lockTarget[0] > 0 || s.lockTarget[1] > 0;
+        beginPath();
+        roundedRect(c.x, c.y, c.w, c.h, 5.f);
+        fillColor((c.id % 4) == 0 ? kPadBeat : kPadOff);
+        fill();
+
+        if (s.active)
+        {
+            // blue = plain step, rose = parameter locks, olive = probability
+            const Color col = locked ? kPadRose : (s.prob < 100 ? kPadOlive : kPadBlue);
+            // velocity as fill height
+            const float vh = (c.h - 4.f) * (0.25f + 0.75f * s.volume / 127.f);
+            beginPath();
+            roundedRect(c.x + 2.f, c.y + c.h - 2.f - vh, c.w - 4.f, vh, 4.f);
+            fillPaint(linearGradient(c.x, c.y + c.h - vh, c.x, c.y + c.h,
+                                     Color(std::min(255, (int)(col.red*255)+18), std::min(255, (int)(col.green*255)+18), std::min(255, (int)(col.blue*255)+18)), col));
+            fill();
+        }
+        beginPath();
+        roundedRect(c.x + 0.5f, c.y + 0.5f, c.w - 1.f, c.h - 1.f, 5.f);
+        strokeColor(kPadEdge);
+        strokeWidth(1.2f);
+        stroke();
+
+        // details
+        char buf[16];
+        const Color tc = s.active ? Color(245, 243, 238) : kDim;
+        if (s.prob < 100)
+        {
+            std::snprintf(buf, sizeof(buf), "%d%%", s.prob);
+            label(c.x + 5.f, c.y + 11.f, buf, 10.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        }
+        if (s.flam > 0)
+            label(c.x + 5.f, c.y + c.h - 9.f, kFlamNames[s.flam < 6 ? s.flam : 0], 10.f, tc, ALIGN_LEFT | ALIGN_MIDDLE);
+        if (s.shift != LXK_SHIFT_CENTER)
+        {
+            std::snprintf(buf, sizeof(buf), "%+d", (int)s.shift - LXK_SHIFT_CENTER);
+            label(c.x + c.w - 5.f, c.y + c.h - 9.f, buf, 10.f, tc, ALIGN_RIGHT | ALIGN_MIDDLE);
+        }
+        if (locked)
+        {
+            beginPath();
+            circle(c.x + c.w - 8.f, c.y + 9.f, 3.f);
+            fillColor(kAccent);
+            fill();
+        }
+
+        // beyond the track length
+        if (step >= len)
+        {
+            beginPath();
+            roundedRect(c.x, c.y, c.w, c.h, 6.f);
+            fillColor(Color(208, 203, 190, 185));
+            fill();
+        }
+
+        // selection and play position
+        if (step == fSelStep)
+        {
+            beginPath();
+            roundedRect(c.x - 2.f, c.y - 2.f, c.w + 4.f, c.h + 4.f, 7.f);
+            strokeColor(kAccent);
+            strokeWidth(2.f);
+            stroke();
+        }
+        if (step == cur)
+        {
+            beginPath();
+            roundedRect(c.x + 4.f, c.y + c.h + 5.f, c.w - 8.f, 4.f, 2.f);
+            fillColor(kAccent);
+            fill();
+        }
+
+        std::snprintf(buf, sizeof(buf), "%d", step + 1);
+        label(c.x + c.w * 0.5f, c.y + c.h + 19.f, buf, 10.f, step == fSelStep ? kAccent : kText, ALIGN_CENTER | ALIGN_MIDDLE);
+    }
+
+    void onNanoDisplay() override
+    {
+        fontFaceId(fFont);
+        save();
+        scale(fScale, fScale);
+
+        beginPath();
+        rect(0, 0, kW, kH);
+        fillColor(kBg);
+        fill();
+
+        // header
+        label(kMargin + 2.f, 30.f, "lxkick", 30.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        beginPath();
+        rect(kMargin + 104.f, 14.f, 1.5f, 32.f);
+        fillColor(kText);
+        fill();
+        // small dark display with the maker
+        beginPath();
+        roundedRect(kMargin + 118.f, 13.f, 92.f, 34.f, 4.f);
+        fillColor(kDisplay);
+        fill();
+        label(kMargin + 164.f, 30.f, "[byte]", 17.f, Color(220, 220, 220), ALIGN_CENTER | ALIGN_MIDDLE);
+        label(kW - kMargin - 110.f, 28.f, "kick voice + sequencer lane from the open source LXR-02 firmware", 11.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
+
+        // sound sections
+        for (const Section& s : fSections)
+        {
+            beginPath();
+            roundedRect(s.x, s.y, s.w, s.h, 8.f);
+            fillColor(kPanel);
+            fill();
+            strokeColor(kPanelEdge);
+            strokeWidth(1.f);
+            stroke();
+            label(s.x + s.w * 0.5f, s.y + 12.f, s.name, 11.f, kText, ALIGN_CENTER | ALIGN_MIDDLE);
+        }
+
+        // sequencer panel
+        beginPath();
+        roundedRect(kMargin, kSeqY, kW - 2 * kMargin, kSeqH, 8.f);
+        fillColor(kPanel);
+        fill();
+        strokeColor(kPanelEdge);
+        strokeWidth(1.f);
+        stroke();
+        label(kMargin + 12.f, kSeqY + 14.f, "SEQUENCER", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 12.f, kSeqY + 40.f, "BAR", 10.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kW - kMargin - 12.f, kSeqY + 14.f, "click: step on/off   right-click: edit step   drag knobs, double-click to reset", 10.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
+
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "STEP %d", fSelStep + 1);
+        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 12.f, buf, 13.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 30.f, selStep().active ? "on" : "off", 11.f, selStep().active ? kAccent : kDim, ALIGN_LEFT | ALIGN_MIDDLE);
+
+        const int len = std::max(1, std::min(64, (int)(fParams[kParamSeqLength] + 0.5f)));
+        const int cur = (int)fParams[kParamCurStep];
+
+        for (size_t i = 0; i < fCtrls.size(); ++i)
+        {
+            const Ctrl& c = fCtrls[i];
+            switch (c.kind)
+            {
+            case C_PARAM:
+            case C_STEP:
+                drawKnob(c);
+                break;
+            case C_PAD:
+                drawPad(c);
+                break;
+            case C_PAGE: {
+                std::snprintf(buf, sizeof(buf), "%d", c.id + 1);
+                const bool inLen = c.id * 16 < len;
+                drawButton(c, buf, fPage == c.id, inLen);
+                if (cur >= 0 && cur / 16 == c.id)
+                {
+                    beginPath();
+                    circle(c.x + c.w - 7.f, c.y + 7.f, 2.5f);
+                    fillColor(kAccent2);
+                    fill();
+                }
+                break; }
+            case C_TRIG:
+                drawButton(c, "TRIGGER", fTrigDown, true);
+                break;
+            case C_CLEAR:
+                drawButton(c, "Clear", false, true);
+                break;
+            case C_FILL:
+                drawButton(c, "4 on floor", false, true);
+                break;
+            }
+        }
+
+        restore();
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // input
+
+    int hitTest(float x, float y)
+    {
+        for (size_t i = 0; i < fCtrls.size(); ++i)
+            if (fCtrls[i].hit(x, y))
+                return (int)i;
+        return -1;
+    }
+
+    bool isKnob(const Ctrl& c) { return c.kind == C_PARAM || c.kind == C_STEP; }
+
+    bool onMouse(const MouseEvent& ev) override
+    {
+        const float x = (float)ev.pos.getX() / fScale;
+        const float y = (float)ev.pos.getY() / fScale;
+
+        if (! ev.press)
+        {
+            if (fDrag >= 0)
+            {
+                const Ctrl& c = fCtrls[fDrag];
+                if (c.kind == C_PARAM)
+                    editParameter((uint32_t)c.id, false);
+                fDrag = -1;
+                repaint();
+            }
+            if (fTrigDown)
+            {
+                fTrigDown = false;
+                setParameterValue(kParamAudition, 0.f);
+                repaint();
+            }
+            return false;
+        }
+
+        const int hit = hitTest(x, y);
+        if (hit < 0)
+            return false;
+        const Ctrl& c = fCtrls[hit];
+
+        switch (c.kind)
+        {
+        case C_PARAM:
+        case C_STEP: {
+            float mn, mx, def;
+            ctrlRange(c, mn, mx, def);
+            const bool dbl = (hit == fLastClickCtrl && ev.time - fLastClickTime < 350);
+            fLastClickCtrl = hit;
+            fLastClickTime = ev.time;
+            if (dbl || ev.button == kMouseButtonMiddle)
+            {
+                if (c.kind == C_PARAM) editParameter((uint32_t)c.id, true);
+                setCtrlValue(c, def);
+                if (c.kind == C_PARAM) editParameter((uint32_t)c.id, false);
+                return true;
+            }
+            if (mx <= mn)
+                return true;
+            fDrag = hit;
+            fDragStartY = y;
+            fDragStartValue = ctrlValue(c);
+            if (c.kind == C_PARAM)
+                editParameter((uint32_t)c.id, true);
+            repaint();
+            return true; }
+
+        case C_PAD: {
+            const int step = fPage * 16 + c.id;
+            fSelStep = step;
+            if (ev.button == kMouseButtonLeft)
+            {
+                fPattern.steps[step].active = ! fPattern.steps[step].active;
+                sendPattern();
+            }
+            repaint();
+            return true; }
+
+        case C_PAGE:
+            fPage = c.id;
+            fSelStep = fPage * 16 + (fSelStep % 16);
+            repaint();
+            return true;
+
+        case C_TRIG:
+            fTrigDown = true;
+            setParameterValue(kParamAudition, 1.f);
+            repaint();
+            return true;
+
+        case C_CLEAR:
+            for (int i = 0; i < LXK_SEQ_STEPS; ++i)
+                lxkseq_initStep(&fPattern.steps[i]);
+            sendPattern();
+            return true;
+
+        case C_FILL:
+            for (int i = 0; i < LXK_SEQ_STEPS; ++i)
+                fPattern.steps[i].active = (i % 4) == 0;
+            sendPattern();
+            return true;
+        }
+        return false;
+    }
+
+    bool onMotion(const MotionEvent& ev) override
+    {
+        if (fDrag < 0)
+            return false;
+        const Ctrl& c = fCtrls[fDrag];
+        const float y = (float)ev.pos.getY() / fScale;
+        float mn, mx, def;
+        ctrlRange(c, mn, mx, def);
+        const float range = mx - mn;
+        float pixelsForRange = ctrlIsMenu(c) ? std::fmax(60.f, range * 14.f) : 220.f;
+        if (ev.mod & kModifierShift)
+            pixelsForRange *= 5.f;
+        setCtrlValue(c, fDragStartValue + (fDragStartY - y) * range / pixelsForRange);
+        return true;
+    }
+
+    bool onScroll(const ScrollEvent& ev) override
+    {
+        const float x = (float)ev.pos.getX() / fScale;
+        const float y = (float)ev.pos.getY() / fScale;
+        const int hit = hitTest(x, y);
+        if (hit < 0 || ! isKnob(fCtrls[hit]))
+            return false;
+        const Ctrl& c = fCtrls[hit];
+        const float dir = ev.delta.getY() > 0 ? 1.f : (ev.delta.getY() < 0 ? -1.f : 0.f);
+        if (dir == 0.f)
+            return false;
+        if (c.kind == C_PARAM) editParameter((uint32_t)c.id, true);
+        setCtrlValue(c, ctrlValue(c) + dir);
+        if (c.kind == C_PARAM) editParameter((uint32_t)c.id, false);
+        return true;
+    }
+
+private:
+    FontId fFont = -1;
+    float fScale = 1.f;
+
+    float fParams[kParamCount];
+    LxkPattern fPattern;
+    int fSelStep = 0;
+    int fPage = 0;
+
+    std::vector<Section> fSections;
+    std::vector<Ctrl> fCtrls;
+
+    int fDrag = -1;
+    float fDragStartY = 0.f;
+    float fDragStartValue = 0.f;
+    int fLastClickCtrl = -1;
+    uint fLastClickTime = 0;
+    bool fTrigDown = false;
+
+    DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LxKickUI)
+};
+
+UI* createUI()
+{
+    return new LxKickUI();
+}
+
+END_NAMESPACE_DISTRHO
