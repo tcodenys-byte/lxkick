@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -990,9 +991,9 @@ protected:
         const std::filesystem::path dir = presetDir();
         for (auto it = std::filesystem::directory_iterator(dir, ec); ! ec && it != std::filesystem::directory_iterator(); it.increment(ec))
         {
-            if (! it->is_regular_file(ec) || it->path().extension() != ".lxkick")
+            if (! it->is_regular_file(ec) || ! isPresetFile(it->path()))
                 continue;
-            user.push_back({ pathToUtf8(it->path().stem()), pathToUtf8(it->path()), -1 });
+            user.push_back({ displayName(it->path()), pathToUtf8(it->path()), -1 });
         }
         std::sort(user.begin(), user.end(), [](const PresetEntry& a, const PresetEntry& b) {
             std::string x = a.name, y = b.name;
@@ -1000,6 +1001,35 @@ protected:
             std::transform(y.begin(), y.end(), y.begin(), ::tolower);
             return x < y; });
         fPresetList.insert(fPresetList.end(), user.begin(), user.end());
+    }
+
+    static std::string lowerExt(const std::filesystem::path& p)
+    {
+        std::string e = pathToUtf8(p.extension());
+        std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+        return e;
+    }
+
+    static bool isPresetFile(const std::filesystem::path& p)
+    {
+        const std::string e = lowerExt(p);
+        return e == ".lxkick" || e == ".snd";
+    }
+
+    /* LXR kits show their kit name; lxkick presets their file name */
+    static std::string displayName(const std::filesystem::path& p)
+    {
+        if (lowerExt(p) == ".snd")
+        {
+            std::ifstream in(p, std::ios::binary);
+            char buf[8] = {};
+            in.read(buf, 8);
+            std::string n(buf, strnlen(buf, 8));
+            while (! n.empty() && n.back() == ' ') n.pop_back();
+            if (! n.empty())
+                return n;
+        }
+        return pathToUtf8(p.stem());
     }
 
     int findPreset(const std::string& name, const std::string& path)
@@ -1023,6 +1053,14 @@ protected:
 
     bool readPresetFile(const std::string& path, uint8_t raw[KP_NUM])
     {
+        if (lowerExt(std::filesystem::u8path(path)) == ".snd")
+        {
+            // LXR-02 kit: take the kick channel
+            std::ifstream bin(std::filesystem::u8path(path), std::ios::binary);
+            std::vector<uint8_t> data((std::istreambuf_iterator<char>(bin)), std::istreambuf_iterator<char>());
+            char name[16];
+            return lxk_importLxrKit(data.data(), (int)data.size(), raw, name) != 0;
+        }
         std::ifstream in(std::filesystem::u8path(path));
         if (! in)
             return false;
@@ -1121,7 +1159,8 @@ protected:
         std::memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = (HWND)getWindow().getNativeWindowHandle();
-        ofn.lpstrFilter = L"lxkick preset (*.lxkick)\0*.lxkick\0All files (*.*)\0*.*\0";
+        ofn.lpstrFilter = saving ? L"lxkick preset (*.lxkick)\0*.lxkick\0"
+                                 : L"lxkick preset or LXR-02 kit (*.lxkick;*.snd)\0*.lxkick;*.snd\0All files (*.*)\0*.*\0";
         ofn.lpstrFile = file.data();
         ofn.nMaxFile = (DWORD)file.size();
         ofn.lpstrInitialDir = dir.c_str();
@@ -1167,7 +1206,7 @@ protected:
             applyRaw(raw);
             scanPresets();
             fPresetIndex = findPreset("", pathToUtf8(std::filesystem::u8path(path)));
-            setPresetName(pathToUtf8(std::filesystem::u8path(path).stem()), false);
+            setPresetName(displayName(std::filesystem::u8path(path)), false);
         }
     }
 

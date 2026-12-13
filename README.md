@@ -37,6 +37,12 @@ changed since it was loaded or saved.
 - **SAVE** stores the current sound as a `.lxkick` file, **LOAD** opens one
   (clicking the name does the same). Your presets live in
   `Documents\lxkick\Presets` and show up in the **< >** list.
+- **LXR-02 kits:** LOAD also opens LXR-02 kit files (`*.SND`) and takes their
+  kick channel. Copy `.SND` files into the presets folder and they appear in
+  the **< >** list under their kit name. Only the kick (voice 1) is used: an LFO
+  or velocity routing that points at another drum is switched off. To make
+  `.lxkick` files from many kits at once, run
+  `python tools/lxr_snd_to_lxkick.py OUTPUT_FOLDER *.SND`.
 - A preset holds the sound (all 35 parameters). The sequencer pattern belongs
   to the project, so browsing presets keeps your groove.
 

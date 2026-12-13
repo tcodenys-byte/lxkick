@@ -26,6 +26,10 @@ extern const int lxk_numFactoryPresets;
 /** fill raw[KP_NUM] with the values of a factory preset */
 void lxk_presetValues(int index, uint8_t raw[KP_NUM]);
 
+/** read the kick (drum voice 1) of an LXR-02 kit file (*.SND).
+    name receives the kit name (at least 9 bytes). Returns 1 on success. */
+int lxk_importLxrKit(const uint8_t* data, int size, uint8_t raw[KP_NUM], char* name);
+
 #ifdef __cplusplus
 }
 #endif
