@@ -40,6 +40,10 @@ velocity → volume is on.
 - **V.Dest / V.Amt** route step or MIDI velocity to any parameter; **LFO Dest**
   routes the LFO. Both modulate around the knob value, as on the LXR.
 - **TRIGGER** plays the kick.
+- **RANDOM SOUND** rolls new settings in ranges that still give a kick (low
+  pitch, mostly sine, sensible decay and pitch sweep, sometimes FM, a
+  transient, filter colour, LFO or bit reduction). Volume, Pan and Vel>Vol are
+  kept. Each click is one undo step per knob in most DAWs.
 
 **Sequencer.** The lane follows your DAW's transport and tempo: press play and
 it runs from the song position.
@@ -56,6 +60,9 @@ it runs from the song position.
   transpose), **Flam** (x2–x8 inside the step), **Shift** (−7…+7 micro timing),
   and two **locks**: pick a parameter and a value that applies while that step
   plays.
+- **Random** writes a new 4-bar groove: likely on the beat, less likely in
+  between, with varied velocity and the odd probability, flam or shift step.
+  **4 on floor** and **Clear** reset the lane.
 - **Shuffle** delays every second 16th as on the LXR. **Seq** switches the
   lane off so only MIDI plays.
 

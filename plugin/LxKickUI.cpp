@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
+#include <random>
 #include <vector>
 
 START_NAMESPACE_DISTRHO
@@ -61,7 +63,7 @@ enum StepField { SF_VEL, SF_PROB, SF_NOTE, SF_FLAM, SF_SHIFT, SF_L1T, SF_L1V, SF
 const char* const kStepFieldNames[SF_COUNT] = { "Velocity", "Prob", "Note", "Flam", "Shift", "Lock 1", "Value 1", "Lock 2", "Value 2" };
 const char* const kFlamNames[6] = { "off", "x2", "x3", "x4", "x6", "x8" };
 
-enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL };
+enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL, C_RAND_SOUND, C_RAND_SEQ };
 
 struct Ctrl {
     CtrlKind kind;
@@ -180,6 +182,7 @@ protected:
 
         // header trigger pad
         fCtrls.push_back({ C_TRIG, 0, kW - kMargin - 96.f, 12.f, 96.f, 32.f });
+        fCtrls.push_back({ C_RAND_SOUND, 0, kW - kMargin - 96.f - 8.f - 124.f, 12.f, 124.f, 32.f });
 
         // sequencer: page buttons, lane settings, tools
         const float sx = kMargin, sw = kW - 2 * kMargin;
@@ -190,6 +193,7 @@ protected:
         for (int i = 0; i < 4; ++i)
             fCtrls.push_back({ C_PARAM, laneParams[i], sx + 236.f + i * kCellW, kSeqY + 26.f, kCellW, kCellH });
 
+        fCtrls.push_back({ C_RAND_SEQ, 0, sx + sw - 12.f - 256.f, kSeqY + 50.f, 80.f, 28.f });
         fCtrls.push_back({ C_FILL,  0, sx + sw - 12.f - 168.f, kSeqY + 50.f, 80.f, 28.f });
         fCtrls.push_back({ C_CLEAR, 0, sx + sw - 12.f - 80.f,  kSeqY + 50.f, 80.f, 28.f });
 
@@ -510,7 +514,7 @@ protected:
         label(cx, c.y + 63.f, buf, ctrlIsMenu(c) ? 11.5f : 12.f, disabled ? kTrack : (active ? kAccent : kText), ALIGN_CENTER | ALIGN_MIDDLE);
     }
 
-    void drawButton(const Ctrl& c, const char* s, bool on, bool enabled)
+    void drawButton(const Ctrl& c, const char* s, bool on, bool enabled, bool orangeText = false)
     {
         beginPath();
         roundedRect(c.x, c.y, c.w, c.h, 4.f);
@@ -525,7 +529,7 @@ protected:
         fillColor(on ? kAccent2 : Color(150, 82, 45));
         fill();
         label(c.x + c.w * 0.5f, c.y + c.h * 0.5f - 2.f, s, 11.5f,
-              on ? kAccent2 : (enabled ? kButtonTxt : Color(140, 140, 140)), ALIGN_CENTER | ALIGN_MIDDLE);
+              (on || orangeText) ? kAccent2 : (enabled ? kButtonTxt : Color(140, 140, 140)), ALIGN_CENTER | ALIGN_MIDDLE);
     }
 
     void drawPad(const Ctrl& c)
@@ -635,7 +639,7 @@ protected:
         fillColor(kDisplay);
         fill();
         label(kMargin + 164.f, 30.f, "[byte]", 17.f, Color(220, 220, 220), ALIGN_CENTER | ALIGN_MIDDLE);
-        label(kW - kMargin - 110.f, 28.f, "kick voice + sequencer lane from the open source LXR-02 firmware", 11.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
+        label(kW - kMargin - 240.f, 28.f, "kick voice + sequencer lane from the open source LXR-02 firmware", 11.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
 
         // sound sections
         for (const Section& s : fSections)
@@ -702,6 +706,12 @@ protected:
                 break;
             case C_FILL:
                 drawButton(c, "4 on floor", false, true);
+                break;
+            case C_RAND_SOUND:
+                drawButton(c, "RANDOM SOUND", false, true, true);
+                break;
+            case C_RAND_SEQ:
+                drawButton(c, "Random", false, true, true);
                 break;
             }
         }
@@ -811,6 +821,14 @@ protected:
                 fPattern.steps[i].active = (i % 4) == 0;
             sendPattern();
             return true;
+
+        case C_RAND_SOUND:
+            randomizeSound();
+            return true;
+
+        case C_RAND_SEQ:
+            randomizeSequence();
+            return true;
         }
         return false;
     }
@@ -848,6 +866,106 @@ protected:
         return true;
     }
 
+    // ---------------------------------------------------------------------------------------------------------
+    // randomizers
+
+    int rnd(int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(fRng); }
+    bool chance(int percent) { return rnd(1, 100) <= percent; }
+
+    void setRaw(int id, int raw)
+    {
+        editParameter((uint32_t)id, true);
+        setParam(id, lxkRawToPlugin(id, raw));
+        editParameter((uint32_t)id, false);
+    }
+
+    /* new kick settings in ranges that still give a kick. Volume, pan and
+       velocity > volume are left alone. */
+    void randomizeSound()
+    {
+        // oscillator: low note, mostly sine
+        setRaw(KP_COARSE, rnd(18, 44));
+        setRaw(KP_FINE, rnd(43, 83));
+        const int w = rnd(1, 100);
+        setRaw(KP_OSC_WAVE, w <= 65 ? 0 : w <= 85 ? 1 : rnd(2, 5));
+        setRaw(KP_PWM, rnd(0, 127));
+
+        // amp envelope
+        setRaw(KP_ATTACK, chance(80) ? 0 : rnd(1, 20));
+        setRaw(KP_DECAY, rnd(10, 80));
+        setRaw(KP_AMP_SLOPE, rnd(20, 95));
+
+        // pitch envelope
+        setRaw(KP_PITCH_DECAY, rnd(8, 60));
+        setRaw(KP_PITCH_SLOPE, rnd(0, 90));
+        setRaw(KP_MOD_AMOUNT, rnd(20, 85));
+        setRaw(KP_VEL_DEST, 0);
+        setRaw(KP_VEL_AMOUNT, 0);
+
+        // FM, half of the time
+        setRaw(KP_FM_AMOUNT, chance(50) ? rnd(5, 80) : 0);
+        setRaw(KP_FM_FREQ, rnd(0, 127));
+        setRaw(KP_MOD_WAVE, rnd(0, 5));
+        setRaw(KP_FM_MODE, chance(70) ? 0 : 1);
+
+        // transient
+        setRaw(KP_TRANS_WAVE, rnd(0, 13));
+        setRaw(KP_TRANS_VOL, chance(30) ? 0 : rnd(20, 110));
+        setRaw(KP_TRANS_FREQ, rnd(0, 127));
+
+        // filter: mostly low pass
+        const int ft = rnd(1, 100);
+        const int type = ft <= 60 ? 0 : ft <= 80 ? 6 : ft <= 90 ? 2 : 1;
+        setRaw(KP_FILTER_TYPE, type);
+        setRaw(KP_FILTER_FREQ, type == 1 ? rnd(0, 40) : rnd(55, 127));
+        setRaw(KP_FILTER_RESO, rnd(0, 70));
+        setRaw(KP_FILTER_DRIVE, rnd(0, 60));
+
+        // LFO now and then, on a useful destination
+        if (chance(30))
+        {
+            static const int dests[] = { 20 /* Cutoff */, 6 /* Decay */, 2 /* Fine */, 33 /* Drive */, 10 /* P.Amt */, 13 /* FM Amt */ };
+            setRaw(KP_LFO_TARGET, dests[rnd(0, 5)]);
+            setRaw(KP_LFO_AMOUNT, rnd(10, 60));
+            setRaw(KP_LFO_FREQ, rnd(10, 90));
+            setRaw(KP_LFO_WAVE, rnd(0, 7));
+            setRaw(KP_LFO_SYNC, chance(50) ? rnd(3, 10) : 0);
+            setRaw(KP_LFO_RETRIG, chance(50) ? 1 : 0);
+            setRaw(KP_LFO_OFFSET, rnd(0, 127));
+        }
+        else
+        {
+            setRaw(KP_LFO_TARGET, 0);
+            setRaw(KP_LFO_AMOUNT, 0);
+        }
+
+        // mix: sometimes bit reduction, always some drive
+        setRaw(KP_DECIMATION, chance(80) ? 127 : rnd(45, 120));
+        setRaw(KP_DRIVE, rnd(0, 100));
+        repaint();
+    }
+
+    /* a new 4 bar groove: likely on the beat, less likely in between, with
+       varied velocity and the odd probability, flam or shift step */
+    void randomizeSequence()
+    {
+        const int density = rnd(0, 2);   // sparse, medium, busy
+        static const int onBeat[3] = { 70, 85, 95 }, onEight[3] = { 10, 25, 45 }, onSixteenth[3] = { 4, 10, 22 };
+        for (int i = 0; i < LXK_SEQ_STEPS; ++i)
+        {
+            LxkStep& st = fPattern.steps[i];
+            lxkseq_initStep(&st);
+            const int pos = i % 4;
+            const int p = pos == 0 ? onBeat[density] : pos == 2 ? onEight[density] : onSixteenth[density];
+            st.active = (i % 16 == 0) ? 1 : (chance(p) ? 1 : 0);
+            st.volume = (uint8_t)(pos == 0 ? rnd(105, 127) : rnd(65, 115));
+            if (st.active && pos != 0 && chance(20)) st.prob = (uint8_t)rnd(40, 90);
+            if (st.active && chance(8))  st.flam = (uint8_t)rnd(1, 3);
+            if (st.active && pos != 0 && chance(10)) st.shift = (uint8_t)(LXK_SHIFT_CENTER + rnd(-3, 3));
+        }
+        sendPattern();
+    }
+
 private:
     FontId fFont = -1;
     float fScale = 1.f;
@@ -866,6 +984,7 @@ private:
     int fLastClickCtrl = -1;
     uint fLastClickTime = 0;
     bool fTrigDown = false;
+    std::mt19937 fRng { (unsigned)std::chrono::steady_clock::now().time_since_epoch().count() };
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LxKickUI)
 };
