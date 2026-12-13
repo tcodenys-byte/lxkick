@@ -25,9 +25,9 @@ jobs:
 
       - name: Engine tests (native)
         run: |
-          cmake -S . -B build-test -DLXKICK_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-test --target lxkick_render_test -j2
-          cd build-test && ./lxkick_render_test
+          mkdir -p build-test && cd build-test
+          gcc -std=c11 -O2 -Wall -I../engine -I../engine/lxr ../tests/render_test.c ../engine/*.c ../engine/lxr/*.c -lm -o lxkick_render_test
+          ./lxkick_render_test
 
       - name: Build Windows VST3
         run: |

@@ -108,9 +108,9 @@ cmake --build build-win
 Offline engine test (renders WAV files and checks pitch, length, timing):
 
 ```sh
-cmake -S . -B build-test -DLXKICK_BUILD_TESTS=ON
-cmake --build build-test --target lxkick_render_test
-cd build-test && ./lxkick_render_test
+mkdir -p build-test && cd build-test
+gcc -std=c11 -O2 -I../engine -I../engine/lxr ../tests/render_test.c ../engine/*.c ../engine/lxr/*.c -lm -o lxkick_render_test
+./lxkick_render_test
 ```
 
 Every push builds the plugin with GitHub Actions; pushing a tag `v*` attaches
