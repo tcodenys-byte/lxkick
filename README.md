@@ -33,7 +33,10 @@ None of the other drums, the FX bus or the rest of the machine are included.
 **Presets.** The bar at the top shows the current preset; `*` means it was
 changed since it was loaded or saved.
 
-- **< >** step through the 12 factory kicks and then your own presets.
+- **< >** step through the 12 factory kicks and then your own presets: every
+  `.lxkick` and `.SND` file in `Documents\lxkick\Presets`, sub folders
+  included. If you LOAD a file from another folder, that folder's files join
+  the list too, so **< >** moves to its neighbours.
 - **SAVE** stores the current sound as a `.lxkick` file, **LOAD** opens one
   (clicking the name does the same). Your presets live in
   `Documents\lxkick\Presets` and show up in the **< >** list.

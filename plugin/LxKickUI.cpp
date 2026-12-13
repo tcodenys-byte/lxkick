@@ -146,15 +146,19 @@ protected:
     {
         if (std::strcmp(key, LXKICK_STATE_PRESET) == 0)
         {
-            std::string v(value);
-            fPresetModified = v.size() >= 2 && v.compare(v.size() - 2, 2, "\n*") == 0;
-            fPresetName = fPresetModified ? v.substr(0, v.size() - 2) : v;
-            scanPresets();
-            fPresetIndex = findPreset(fPresetName, std::string());
-            if (fPresetIndex < 0)
-                for (size_t i = 0; i < fPresetList.size(); ++i)
-                    if (fPresetList[i].factory < 0 && fPresetList[i].name == fPresetName)
-                        fPresetIndex = (int)i;
+            // "name", "name\n*" (older) or "name\n<*|>\npath"
+            std::string v(value), lines[3];
+            for (int i = 0; i < 3; ++i)
+            {
+                const size_t nl = v.find('\n');
+                lines[i] = v.substr(0, nl);
+                if (nl == std::string::npos) { v.clear(); break; }
+                v = v.substr(nl + 1);
+            }
+            fPresetName = lines[0];
+            fPresetModified = lines[1] == "*";
+            fPresetPath = lines[2];
+            refreshPresetIndex();
             repaint();
             return;
         }
@@ -980,6 +984,65 @@ protected:
         return std::string(u.begin(), u.end());
     }
 
+    static std::string lowerStr(std::string x)
+    {
+        std::transform(x.begin(), x.end(), x.begin(), ::tolower);
+        return x;
+    }
+
+    /* the same file? Tolerates different case, slashes and redirected
+       folders (OneDrive) on Windows */
+    static bool samePath(const std::string& a, const std::string& b)
+    {
+        if (a.empty() || b.empty())
+            return false;
+        std::error_code ec;
+        const auto pa = std::filesystem::u8path(a), pb = std::filesystem::u8path(b);
+        if (std::filesystem::equivalent(pa, pb, ec) && ! ec)
+            return true;
+        auto norm = [](const std::filesystem::path& p) {
+            std::string s = pathToUtf8(p.lexically_normal());
+            std::replace(s.begin(), s.end(), '\\', '/');
+           #ifdef _WIN32
+            s = lowerStr(s);
+           #endif
+            return s; };
+        return norm(pa) == norm(pb);
+    }
+
+    static void addFolder(std::vector<PresetEntry>& out, std::vector<std::string>& sortKeys,
+                          const std::filesystem::path& dir, bool recursive)
+    {
+        std::error_code ec;
+        auto add = [&](const std::filesystem::directory_entry& de) {
+            std::error_code e2;
+            if (! de.is_regular_file(e2) || ! isPresetFile(de.path()))
+                return;
+            const std::string path = pathToUtf8(de.path());
+            for (const PresetEntry& x : out)
+                if (samePath(x.path, path))
+                    return;
+            out.push_back({ displayName(de.path()), path, -1 });
+            // sort by folder, then by the name shown
+            sortKeys.push_back(lowerStr(pathToUtf8(de.path().parent_path())) + "\x01" + lowerStr(out.back().name));
+        };
+        if (recursive)
+        {
+            for (auto it = std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+                 ! ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+                add(*it);
+        }
+        else
+        {
+            for (auto it = std::filesystem::directory_iterator(dir, ec);
+                 ! ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+                add(*it);
+        }
+    }
+
+    /* factory presets, then every preset file in Documents/lxkick/Presets
+       (and its sub folders), then the folder of the current preset file if
+       it lives somewhere else */
     void scanPresets()
     {
         fPresetList.clear();
@@ -987,20 +1050,35 @@ protected:
             fPresetList.push_back({ lxk_factoryPresets[i].name, std::string(), i });
 
         std::vector<PresetEntry> user;
-        std::error_code ec;
-        const std::filesystem::path dir = presetDir();
-        for (auto it = std::filesystem::directory_iterator(dir, ec); ! ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+        std::vector<std::string> keys;
+        addFolder(user, keys, presetDir(), true);
+        if (! fPresetPath.empty())
+            addFolder(user, keys, std::filesystem::u8path(fPresetPath).parent_path(), false);
+
+        std::vector<size_t> order(user.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return keys[a] < keys[b]; });
+        for (size_t i : order)
+            fPresetList.push_back(user[i]);
+    }
+
+    /* position of the current preset in the list, -1 if unknown */
+    int currentIndex()
+    {
+        for (size_t i = 0; i < fPresetList.size(); ++i)
         {
-            if (! it->is_regular_file(ec) || ! isPresetFile(it->path()))
-                continue;
-            user.push_back({ displayName(it->path()), pathToUtf8(it->path()), -1 });
+            const PresetEntry& e = fPresetList[i];
+            if (! fPresetPath.empty() ? samePath(e.path, fPresetPath)
+                                      : (e.factory >= 0 && e.name == fPresetName))
+                return (int)i;
         }
-        std::sort(user.begin(), user.end(), [](const PresetEntry& a, const PresetEntry& b) {
-            std::string x = a.name, y = b.name;
-            std::transform(x.begin(), x.end(), x.begin(), ::tolower);
-            std::transform(y.begin(), y.end(), y.begin(), ::tolower);
-            return x < y; });
-        fPresetList.insert(fPresetList.end(), user.begin(), user.end());
+        return -1;
+    }
+
+    void refreshPresetIndex()
+    {
+        scanPresets();
+        fPresetIndex = currentIndex();
     }
 
     static std::string lowerExt(const std::filesystem::path& p)
@@ -1030,17 +1108,6 @@ protected:
                 return n;
         }
         return pathToUtf8(p.stem());
-    }
-
-    int findPreset(const std::string& name, const std::string& path)
-    {
-        for (size_t i = 0; i < fPresetList.size(); ++i)
-        {
-            if (! path.empty() ? fPresetList[i].path == path
-                               : (fPresetList[i].factory >= 0 && fPresetList[i].name == name))
-                return (int)i;
-        }
-        return -1;
     }
 
     void applyRaw(const uint8_t raw[KP_NUM])
@@ -1100,7 +1167,7 @@ protected:
     {
         fPresetName = name;
         fPresetModified = modified;
-        setState(LXKICK_STATE_PRESET, (name + (modified ? "\n*" : "")).c_str());
+        setState(LXKICK_STATE_PRESET, (name + "\n" + (modified ? "*" : "") + "\n" + fPresetPath).c_str());
         repaint();
     }
 
@@ -1121,15 +1188,15 @@ protected:
         else if (! readPresetFile(e.path, raw))
             return;
         applyRaw(raw);
+        fPresetPath = e.path;
         fPresetIndex = index;
         setPresetName(e.name, false);
     }
 
     void stepPreset(int dir)
     {
-        const std::string curPath = (fPresetIndex >= 0 && fPresetIndex < (int)fPresetList.size()) ? fPresetList[fPresetIndex].path : std::string();
         scanPresets();
-        int idx = findPreset(fPresetName, curPath);
+        int idx = currentIndex();
         const int n = (int)fPresetList.size();
         idx = idx < 0 ? (dir > 0 ? 0 : n - 1) : (idx + dir + n) % n;
         loadPreset(idx);
@@ -1194,8 +1261,8 @@ protected:
                 path += ".lxkick";
             if (! writePresetFile(path))
                 return;
-            scanPresets();
-            fPresetIndex = findPreset("", pathToUtf8(std::filesystem::u8path(path)));
+            fPresetPath = path;
+            refreshPresetIndex();
             setPresetName(pathToUtf8(std::filesystem::u8path(path).stem()), false);
         }
         else
@@ -1204,8 +1271,8 @@ protected:
             if (! readPresetFile(path, raw))
                 return;
             applyRaw(raw);
-            scanPresets();
-            fPresetIndex = findPreset("", pathToUtf8(std::filesystem::u8path(path)));
+            fPresetPath = path;
+            refreshPresetIndex();
             setPresetName(displayName(std::filesystem::u8path(path)), false);
         }
     }
@@ -1333,6 +1400,7 @@ private:
     std::vector<PresetEntry> fPresetList;
     int fPresetIndex = 0;
     std::string fPresetName = "Init Kit";
+    std::string fPresetPath;          // file of the current preset, empty = factory
     bool fPresetModified = false;
     bool fApplyingPreset = false;
     bool fBrowseSaving = false;
