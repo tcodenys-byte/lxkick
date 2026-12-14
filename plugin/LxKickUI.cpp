@@ -88,7 +88,7 @@ const char* const kStepFieldNames[SF_COUNT] = { "Velocity", "Prob", "Note", "Fla
 const char* const kFlamNames[6] = { "off", "x2", "x3", "x4", "x6", "x8" };
 
 enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL, C_RAND_SOUND, C_RAND_SEQ,
-                C_PRE_PREV, C_PRE_NEXT, C_PRE_NAME, C_PRE_SAVE, C_PRE_LOAD, C_THEME };
+                C_PRE_PREV, C_PRE_NEXT, C_PRE_NAME, C_PRE_SAVE, C_PRE_LOAD, C_THEME, C_EUCLID };
 
 struct Ctrl {
     CtrlKind kind;
@@ -261,6 +261,10 @@ protected:
         for (int i = 0; i < 4; ++i)
             fCtrls.push_back({ C_PARAM, laneParams[i], sx + 236.f + i * kCellW, kSeqY + 26.f, kCellW, kCellH });
 
+        // euclidean generator
+        fCtrls.push_back({ C_EUCLID, 0, sx + 540.f, kSeqY + 26.f, kCellW, kCellH });
+        fCtrls.push_back({ C_EUCLID, 1, sx + 540.f + kCellW, kSeqY + 26.f, kCellW, kCellH });
+
         fCtrls.push_back({ C_RAND_SEQ, 0, sx + sw - 12.f - 256.f, kSeqY + 50.f, 80.f, 28.f });
         fCtrls.push_back({ C_FILL,  0, sx + sw - 12.f - 168.f, kSeqY + 50.f, 80.f, 28.f });
         fCtrls.push_back({ C_CLEAR, 0, sx + sw - 12.f - 80.f,  kSeqY + 50.f, 80.f, 28.f });
@@ -397,8 +401,20 @@ protected:
     }
 
     // range/value of any knob control, as floats
+    int seqLength() const
+    {
+        return std::max(1, std::min(64, (int)(fParams[kParamSeqLength] + 0.5f)));
+    }
+
     void ctrlRange(const Ctrl& c, float& mn, float& mx, float& def)
     {
+        if (c.kind == C_EUCLID)
+        {
+            mn = 0.f;
+            mx = c.id == 0 ? (float)seqLength() : (float)(seqLength() - 1);
+            def = c.id == 0 ? 4.f : 0.f;
+            return;
+        }
         if (c.kind == C_PARAM)
         {
             paramRange(c.id, mn, mx, def);
@@ -413,11 +429,23 @@ protected:
 
     float ctrlValue(const Ctrl& c)
     {
+        if (c.kind == C_EUCLID)
+            return (float)std::min(c.id == 0 ? fEuclidHits : fEuclidRotate, c.id == 0 ? seqLength() : seqLength() - 1);
         return c.kind == C_PARAM ? fParams[c.id] : (float)stepValue(c.id);
     }
 
     void setCtrlValue(const Ctrl& c, float v)
     {
+        if (c.kind == C_EUCLID)
+        {
+            const int len = seqLength();
+            const int iv = (int)std::lround(v);
+            if (c.id == 0) fEuclidHits = std::max(0, std::min(len, iv));
+            else           fEuclidRotate = std::max(0, std::min(len - 1, iv));
+            lxkseq_euclid(&fPattern, len, fEuclidHits, fEuclidRotate);
+            sendPattern();
+            return;
+        }
         if (c.kind == C_PARAM)
             setParam(c.id, v);
         else
@@ -444,6 +472,13 @@ protected:
 
     void ctrlText(const Ctrl& c, char* buf, int size, const char*& label)
     {
+        if (c.kind == C_EUCLID)
+        {
+            label = c.id == 0 ? "Hits" : "Rotate";
+            if (c.id == 0) std::snprintf(buf, size, "%d/%d", (int)ctrlValue(c), seqLength());
+            else           std::snprintf(buf, size, "%d", (int)ctrlValue(c));
+            return;
+        }
         if (c.kind == C_PARAM)
         {
             const int id = c.id;
@@ -784,6 +819,7 @@ protected:
         stroke();
         label(kMargin + 12.f, kSeqY + 14.f, "SEQUENCER", 11.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
         label(kMargin + 12.f, kSeqY + 40.f, "BAR", 10.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 536.f, kSeqY + 66.f, "EUCLID", 10.f, gTheme->text, ALIGN_RIGHT | ALIGN_MIDDLE);
         label(kW - kMargin - 12.f, kSeqY + 14.f, "click: step on/off   right-click: edit step   drag knobs, double-click to reset", 10.f, gTheme->dim, ALIGN_RIGHT | ALIGN_MIDDLE);
 
         char buf[32];
@@ -801,6 +837,7 @@ protected:
             {
             case C_PARAM:
             case C_STEP:
+            case C_EUCLID:
                 drawKnob(c);
                 break;
             case C_PAD:
@@ -884,7 +921,7 @@ protected:
         return -1;
     }
 
-    bool isKnob(const Ctrl& c) { return c.kind == C_PARAM || c.kind == C_STEP; }
+    bool isKnob(const Ctrl& c) { return c.kind == C_PARAM || c.kind == C_STEP || c.kind == C_EUCLID; }
 
     bool onMouse(const MouseEvent& ev) override
     {
@@ -918,7 +955,8 @@ protected:
         switch (c.kind)
         {
         case C_PARAM:
-        case C_STEP: {
+        case C_STEP:
+        case C_EUCLID: {
             float mn, mx, def;
             ctrlRange(c, mn, mx, def);
             const bool dbl = (hit == fLastClickCtrl && ev.time - fLastClickTime < 350);
@@ -1480,6 +1518,8 @@ private:
     int fLastClickCtrl = -1;
     uint fLastClickTime = 0;
     bool fTrigDown = false;
+    int fEuclidHits = 4;
+    int fEuclidRotate = 0;
 
     struct Streak { float x, y, len; bool light; int alpha; };
     std::vector<Streak> fStreaks;

@@ -84,6 +84,11 @@ it runs from the song position.
   transpose), **Flam** (x2–x8 inside the step), **Shift** (−7…+7 micro timing),
   and two **locks**: pick a parameter and a value that applies while that step
   plays.
+- **EUCLID Hits / Rotate** spread a number of hits as evenly as possible over
+  the track length (Euclidean rhythm, e.g. 3 of 8 = tresillo, 5 of 16) and
+  rotate the result. Turning either knob rewrites the on/off state of the
+  steps inside the track length; velocity, probability, flams and locks stay
+  on their steps.
 - **Random** writes a new 4-bar groove: likely on the beat, less likely in
   between, with varied velocity and the odd probability, flam or shift step.
   **4 on floor** and **Clear** reset the lane.

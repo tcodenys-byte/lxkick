@@ -221,6 +221,23 @@ void lxkseq_processPulse(LxkSeq* s, uint8_t idx, LxkSeqTriggerFn fn, void* user)
 	}
 }
 //------------------------------------------------------------------------------
+void lxkseq_euclid(LxkPattern* p, int length, int hits, int rotate)
+{
+	if(length < 1) length = 1;
+	if(length > LXK_SEQ_STEPS) length = LXK_SEQ_STEPS;
+	if(hits < 0) hits = 0;
+	if(hits > length) hits = length;
+	rotate %= length;
+	if(rotate < 0) rotate += length;
+	for(int i=0;i<length;i++)
+	{
+		/* step i of the unrotated pattern is a hit when the running sum
+		   i*hits crosses a multiple of length (Bresenham), first hit on 0 */
+		const int src = (i - rotate + length) % length;
+		p->steps[i].active = ((src * hits) % length) < hits;
+	}
+}
+//------------------------------------------------------------------------------
 int lxkseq_serialize(const LxkPattern* p, char* buf, int bufSize)
 {
 	int n = snprintf(buf, bufSize, "lxk1;%d;", p->length);

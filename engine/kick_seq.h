@@ -69,6 +69,11 @@ void lxkseq_enterStep(LxkSeq* s, int stepIndex);
 /** seq_processFlam(): handle pulse idx (0..23) of the current step */
 void lxkseq_processPulse(LxkSeq* s, uint8_t idx, LxkSeqTriggerFn fn, void* user);
 
+/** Euclidean rhythm: spread hits as evenly as possible over the first
+    length steps, rotated right by rotate steps. Only the on/off state of
+    those steps changes. */
+void lxkseq_euclid(LxkPattern* p, int length, int hits, int rotate);
+
 /* pattern <-> text, for plugin state. Returns bytes written / 1 on success */
 int  lxkseq_serialize(const LxkPattern* p, char* buf, int bufSize);
 int  lxkseq_deserialize(LxkPattern* p, const char* text);

@@ -229,6 +229,23 @@ int main(void)
 			}
 		CHECK(plays > 1024*0.4 && plays < 1024*0.6, "probability 50%%: %d of 1024 steps played", plays);
 
+		/* euclidean rhythms */
+		{
+			LxkPattern e; lxkseq_initPattern(&e);
+			char got[3][20]; const char* want[3] = { "x..x..x.", "x.x.x.x.x.x.x.x.", "x.x..x.." };
+			int lens[3] = { 8, 16, 8 }, hits[3] = { 3, 8, 3 }, rots[3] = { 0, 0, 2 };
+			int okE = 1;
+			for(int t=0;t<3;t++)
+			{
+				lxkseq_euclid(&e, lens[t], hits[t], rots[t]);
+				for(int i=0;i<lens[t];i++) got[t][i] = e.steps[i].active ? 'x' : '.';
+				got[t][lens[t]] = 0;
+				printf("   euclid(%d,%d) rot %d: %s\n", hits[t], lens[t], rots[t], got[t]);
+				okE = okE && strcmp(got[t], want[t]) == 0;
+			}
+			CHECK(okE, "euclidean patterns (tresillo, 8 of 16, rotation)");
+		}
+
 		/* serialisation round trip */
 		char buf[4096]; LxkPattern p2;
 		s.pattern.steps[3].lockTarget[0] = 6; s.pattern.steps[3].lockValue[0] = 99; s.pattern.length = 23;
