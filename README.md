@@ -17,7 +17,12 @@ None of the other drums, the FX bus or the rest of the machine are included.
 > lxkick is not affiliated with, approved by or endorsed by Erica Synths.
 > "LXR" and "LXR-02" are used only to say where the code comes from.
 
-![lxkick](docs/lxkick.png)
+![lxkick, cream theme](docs/lxkick.png)
+![lxkick, dark theme](docs/lxkick-dark.png)
+
+Two colour schemes: cream, and dark brushed gunmetal with purple. Switch with
+**DARK / LIGHT** in the header; the choice is remembered
+(`Documents\lxkick\settings.txt`).
 
 ## Install
 
@@ -58,7 +63,7 @@ velocity → volume is on.
   or double-click to reset it.
 - **V.Dest / V.Amt** route step or MIDI velocity to any parameter; **LFO Dest**
   routes the LFO. Both modulate around the knob value, as on the LXR.
-- **RANDOM SOUND** rolls new settings in ranges that still give a kick (low
+- **RANDOM** (header) rolls new settings in ranges that still give a kick (low
   pitch, mostly sine, sensible decay and pitch sweep, sometimes FM, a
   transient, filter colour, LFO or bit reduction). Volume, Pan and Vel>Vol are
   kept. Each click is one undo step per knob in most DAWs.
@@ -72,8 +77,9 @@ it runs from the song position.
 - **BAR 1–4** show the four pages of 16 steps; **Length** sets the track length
   (1–64 steps).
 - The small orange bar under a pad is the play position.
-- Pad colour: blue = normal step, rose = step with parameter locks,
-  olive = step with probability below 100 %. The fill height is the velocity.
+- Pad colour (cream / dark theme): blue / purple = normal step,
+  rose / pink purple = step with parameter locks, olive / grey lavender = step
+  with probability below 100 %. The fill height is the velocity.
 - Step editor: **Velocity**, **Prob** (probability), **Note** (C4 = no
   transpose), **Flam** (x2–x8 inside the step), **Shift** (−7…+7 micro timing),
   and two **locks**: pick a parameter and a value that applies while that step

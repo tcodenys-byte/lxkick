@@ -38,27 +38,38 @@ namespace {
 // ---------------------------------------------------------------------------------------------------------------
 // look
 
-// colour story: warm cream panels, black knobs with orange arcs,
-// dark buttons with orange underlines, blue / rose / olive pads
-const Color kBg        (208, 203, 190);
-const Color kPanel     (221, 216, 204);
-const Color kPanelEdge (168, 163, 151);
-const Color kText      ( 52,  52,  56);
-const Color kDim       (112, 108, 100);
-const Color kAccent    (212,  96,  47);   // orange arcs and text
-const Color kAccent2   (255, 138,  60);   // bright orange underline / highlight
-const Color kTrack     (182, 177, 165);
-const Color kKnob      ( 41,  42,  46);
-const Color kButton    ( 62,  64,  69);
-const Color kButtonTxt (236, 234, 228);
-const Color kPadOff    (200, 195, 183);
-const Color kPadBeat   (190, 185, 172);
-const Color kPadEdge   ( 62,  70,  75);
-const Color kPadBlue   (113, 145, 159);
-const Color kPadRose   (157, 112, 113);
-const Color kPadOlive  (157, 150, 113);
-const Color kDisplay   ( 20,  21,  23);
-const Color kAmber     (240, 160,  48);
+// Two colour schemes. Cream: warm panels, black knobs, orange arcs.
+// Gunmetal: brushed dark metal, light text, lavender (#918ca9) accents.
+// The pads keep blue / rose / olive in both.
+struct Theme
+{
+    Color bg, panel, panelEdge, text, dim, accent, accent2, track, knob, knobTop, knobEdge,
+          button, buttonTop, buttonEdge, buttonTxt, buttonDimTxt, underline,
+          padOff, padBeat, padEdge, padBlue, padRose, padOlive, padTxt,
+          display, displayTxt, displayDim, badgeTxt, overlay, knobDisabled;
+    bool brushed;
+};
+
+const Theme kThemeCream = {
+    Color(208, 203, 190), Color(221, 216, 204), Color(168, 163, 151), Color( 52,  52,  56), Color(112, 108, 100),
+    Color(212,  96,  47), Color(255, 138,  60), Color(182, 177, 165), Color( 41,  42,  46), Color( 70,  71,  76), Color( 20,  20,  22),
+    Color( 62,  64,  69), Color( 78,  80,  86), Color( 30,  31,  34), Color(236, 234, 228), Color(140, 140, 140), Color(150,  82,  45),
+    Color(200, 195, 183), Color(190, 185, 172), Color( 62,  70,  75), Color(113, 145, 159), Color(157, 112, 113), Color(157, 150, 113), Color(245, 243, 238),
+    Color( 20,  21,  23), Color(240, 160,  48), Color(150, 110,  50), Color(220, 220, 220), Color(208, 203, 190, 0.72f), Color(150, 147, 140),
+    false
+};
+
+const Theme kThemeGunmetal = {
+    Color( 46,  49,  54), Color( 57,  61,  67), Color( 84,  89,  97), Color(226, 228, 233), Color(152, 157, 168),
+    Color(167, 139, 250), Color(205, 190, 255), Color( 80,  84,  94), Color( 22,  23,  26), Color( 58,  61,  68), Color( 10,  10,  12),
+    Color( 33,  35,  39), Color( 50,  53,  59), Color( 16,  17,  19), Color(226, 228, 233), Color(110, 114, 122), Color(112,  88, 178),
+    // pads: purple = step, pink purple = parameter locks, grey lavender = probability
+    Color( 66,  70,  78), Color( 74,  78,  87), Color( 22,  24,  28), Color(139, 108, 230), Color(178, 102, 196), Color(126, 120, 158), Color(245, 245, 248),
+    Color( 14,  15,  17), Color(205, 190, 255), Color(130, 110, 190), Color(214, 216, 222), Color( 46,  49,  54, 0.75f), Color( 70,  72,  78),
+    true
+};
+
+const Theme* gTheme = &kThemeCream;
 
 constexpr float kW = DISTRHO_UI_DEFAULT_WIDTH;
 constexpr float kH = DISTRHO_UI_DEFAULT_HEIGHT;
@@ -77,7 +88,7 @@ const char* const kStepFieldNames[SF_COUNT] = { "Velocity", "Prob", "Note", "Fla
 const char* const kFlamNames[6] = { "off", "x2", "x3", "x4", "x6", "x8" };
 
 enum CtrlKind { C_PARAM, C_STEP, C_PAD, C_PAGE, C_TRIG, C_CLEAR, C_FILL, C_RAND_SOUND, C_RAND_SEQ,
-                C_PRE_PREV, C_PRE_NEXT, C_PRE_NAME, C_PRE_SAVE, C_PRE_LOAD };
+                C_PRE_PREV, C_PRE_NEXT, C_PRE_NAME, C_PRE_SAVE, C_PRE_LOAD, C_THEME };
 
 struct Ctrl {
     CtrlKind kind;
@@ -124,6 +135,21 @@ public:
         fParams[kParamCurStep]   = -1.f;
 
         lxkseq_initPattern(&fPattern);
+        loadSettings();
+        {
+            std::mt19937 g(1234);
+            std::uniform_real_distribution<float> u(0.f, 1.f);
+            for (int i = 0; i < 420; ++i)
+            {
+                Streak st;
+                st.y = u(g);
+                st.x = u(g) * 0.9f - 0.1f;
+                st.len = 0.15f + u(g) * 0.7f;
+                st.light = u(g) < 0.55f;
+                st.alpha = 4 + (int)(u(g) * 12.f);
+                fStreaks.push_back(st);
+            }
+        }
         scanPresets();
         buildLayout();
     }
@@ -223,7 +249,8 @@ protected:
             fCtrls.push_back({ C_PRE_SAVE, 0, x, y, 62.f, h });  x += 68.f;
             fCtrls.push_back({ C_PRE_LOAD, 0, x, y, 62.f, h });
         }
-        fCtrls.push_back({ C_RAND_SOUND, 0, kW - kMargin - 92.f - 10.f - 124.f, 12.f, 124.f, 32.f });
+        fCtrls.push_back({ C_THEME, 0, kW - kMargin - 92.f - 8.f - 54.f, 12.f, 54.f, 32.f });
+        fCtrls.push_back({ C_RAND_SOUND, 0, kW - kMargin - 92.f - 8.f - 54.f - 8.f - 112.f, 12.f, 112.f, 32.f });
 
         // sequencer: page buttons, lane settings, tools
         const float sx = kMargin, sw = kW - 2 * kMargin;
@@ -492,7 +519,7 @@ protected:
         const float a0 = 0.75f * (float)M_PI;
         const float a1 = 2.25f * (float)M_PI;
 
-        label(cx, c.y + 10.f, lbl, 10.5f, disabled ? kTrack : kText, ALIGN_CENTER | ALIGN_MIDDLE);
+        label(cx, c.y + 10.f, lbl, 10.5f, disabled ? gTheme->track : gTheme->text, ALIGN_CENTER | ALIGN_MIDDLE);
 
         // tick dots around the knob
         if (! disabled)
@@ -503,7 +530,7 @@ protected:
                 const float ta = a0 + (a1 - a0) * t / (float)(ticks - 1);
                 beginPath();
                 circle(cx + std::cos(ta) * (r + 4.5f), cy + std::sin(ta) * (r + 4.5f), 0.9f);
-                fillColor(kText);
+                fillColor(gTheme->text);
                 fill();
             }
         }
@@ -522,7 +549,7 @@ protected:
             {
                 beginPath();
                 arc(cx, cy, r + 1.5f, from, to, CW);
-                strokeColor(active ? kAccent2 : kAccent);
+                strokeColor(active ? gTheme->accent2 : gTheme->accent);
                 strokeWidth(2.5f);
                 lineCap(ROUND);
                 stroke();
@@ -532,11 +559,11 @@ protected:
         // black knob body with a soft top light
         beginPath();
         circle(cx, cy, r - 2.f);
-        fillPaint(linearGradient(cx, cy - r, cx, cy + r, Color(70, 71, 76), disabled ? Color(150, 147, 140) : kKnob));
+        fillPaint(linearGradient(cx, cy - r, cx, cy + r, gTheme->knobTop, disabled ? gTheme->knobDisabled : gTheme->knob));
         fill();
         beginPath();
         circle(cx, cy, r - 2.f);
-        strokeColor(Color(20, 20, 22));
+        strokeColor(gTheme->knobEdge);
         strokeWidth(1.f);
         stroke();
 
@@ -547,32 +574,32 @@ protected:
             beginPath();
             moveTo(cx + std::cos(pa) * 3.f, cy + std::sin(pa) * 3.f);
             lineTo(cx + std::cos(pa) * (r - 4.f), cy + std::sin(pa) * (r - 4.f));
-            strokeColor(active ? kAccent2 : kAccent);
+            strokeColor(active ? gTheme->accent2 : gTheme->accent);
             strokeWidth(2.5f);
             lineCap(ROUND);
             stroke();
         }
         lineCap(BUTT);
 
-        label(cx, c.y + 63.f, buf, ctrlIsMenu(c) ? 11.5f : 12.f, disabled ? kTrack : (active ? kAccent : kText), ALIGN_CENTER | ALIGN_MIDDLE);
+        label(cx, c.y + 63.f, buf, ctrlIsMenu(c) ? 11.5f : 12.f, disabled ? gTheme->track : (active ? gTheme->accent : gTheme->text), ALIGN_CENTER | ALIGN_MIDDLE);
     }
 
     void drawButton(const Ctrl& c, const char* s, bool on, bool enabled, bool orangeText = false)
     {
         beginPath();
         roundedRect(c.x, c.y, c.w, c.h, 4.f);
-        fillPaint(linearGradient(c.x, c.y, c.x, c.y + c.h, Color(78, 80, 86), kButton));
+        fillPaint(linearGradient(c.x, c.y, c.x, c.y + c.h, gTheme->buttonTop, gTheme->button));
         fill();
-        strokeColor(Color(30, 31, 34));
+        strokeColor(gTheme->buttonEdge);
         strokeWidth(1.f);
         stroke();
         // orange underline, bright when on
         beginPath();
         roundedRect(c.x + 6.f, c.y + c.h - 6.f, c.w - 12.f, 3.f, 1.5f);
-        fillColor(on ? kAccent2 : Color(150, 82, 45));
+        fillColor(on ? gTheme->accent2 : gTheme->underline);
         fill();
         label(c.x + c.w * 0.5f, c.y + c.h * 0.5f - 2.f, s, 11.5f,
-              (on || orangeText) ? kAccent2 : (enabled ? kButtonTxt : Color(140, 140, 140)), ALIGN_CENTER | ALIGN_MIDDLE);
+              (on || orangeText) ? gTheme->accent2 : (enabled ? gTheme->buttonTxt : gTheme->buttonDimTxt), ALIGN_CENTER | ALIGN_MIDDLE);
     }
 
     void drawPad(const Ctrl& c)
@@ -585,13 +612,13 @@ protected:
         const bool locked = s.lockTarget[0] > 0 || s.lockTarget[1] > 0;
         beginPath();
         roundedRect(c.x, c.y, c.w, c.h, 5.f);
-        fillColor((c.id % 4) == 0 ? kPadBeat : kPadOff);
+        fillColor((c.id % 4) == 0 ? gTheme->padBeat : gTheme->padOff);
         fill();
 
         if (s.active)
         {
             // blue = plain step, rose = parameter locks, olive = probability
-            const Color col = locked ? kPadRose : (s.prob < 100 ? kPadOlive : kPadBlue);
+            const Color col = locked ? gTheme->padRose : (s.prob < 100 ? gTheme->padOlive : gTheme->padBlue);
             // velocity as fill height
             const float vh = (c.h - 4.f) * (0.25f + 0.75f * s.volume / 127.f);
             beginPath();
@@ -602,17 +629,17 @@ protected:
         }
         beginPath();
         roundedRect(c.x + 0.5f, c.y + 0.5f, c.w - 1.f, c.h - 1.f, 5.f);
-        strokeColor(kPadEdge);
+        strokeColor(gTheme->padEdge);
         strokeWidth(1.2f);
         stroke();
 
         // details
         char buf[16];
-        const Color tc = s.active ? Color(245, 243, 238) : kDim;
+        const Color tc = s.active ? gTheme->padTxt : gTheme->dim;
         if (s.prob < 100)
         {
             std::snprintf(buf, sizeof(buf), "%d%%", s.prob);
-            label(c.x + 5.f, c.y + 11.f, buf, 10.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+            label(c.x + 5.f, c.y + 11.f, buf, 10.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
         }
         if (s.flam > 0)
             label(c.x + 5.f, c.y + c.h - 9.f, kFlamNames[s.flam < 6 ? s.flam : 0], 10.f, tc, ALIGN_LEFT | ALIGN_MIDDLE);
@@ -625,7 +652,7 @@ protected:
         {
             beginPath();
             circle(c.x + c.w - 8.f, c.y + 9.f, 3.f);
-            fillColor(kAccent);
+            fillColor(gTheme->brushed ? gTheme->padTxt : gTheme->accent);
             fill();
         }
 
@@ -634,7 +661,7 @@ protected:
         {
             beginPath();
             roundedRect(c.x, c.y, c.w, c.h, 6.f);
-            fillColor(Color(208, 203, 190, 185));
+            fillColor(gTheme->overlay);
             fill();
         }
 
@@ -643,7 +670,7 @@ protected:
         {
             beginPath();
             roundedRect(c.x - 2.f, c.y - 2.f, c.w + 4.f, c.h + 4.f, 7.f);
-            strokeColor(kAccent);
+            strokeColor(gTheme->accent);
             strokeWidth(2.f);
             stroke();
         }
@@ -651,12 +678,58 @@ protected:
         {
             beginPath();
             roundedRect(c.x + 4.f, c.y + c.h + 5.f, c.w - 8.f, 4.f, 2.f);
-            fillColor(kAccent);
+            fillColor(gTheme->accent);
             fill();
         }
 
         std::snprintf(buf, sizeof(buf), "%d", step + 1);
-        label(c.x + c.w * 0.5f, c.y + c.h + 19.f, buf, 10.f, step == fSelStep ? kAccent : kText, ALIGN_CENTER | ALIGN_MIDDLE);
+        label(c.x + c.w * 0.5f, c.y + c.h + 19.f, buf, 10.f, step == fSelStep ? gTheme->accent : gTheme->text, ALIGN_CENTER | ALIGN_MIDDLE);
+    }
+
+    Color panelFill() const
+    {
+        Color c = gTheme->panel;
+        if (gTheme->brushed)
+            c.alpha = 0.78f;   // let the brushing show through
+        return c;
+    }
+
+    /* brushed metal: a soft vertical sheen plus thin horizontal streaks */
+    void drawBrushed(float x, float y, float w, float h)
+    {
+        beginPath();
+        rect(x, y, w, h);
+        fillPaint(linearGradient(x, y, x, y + h, Color(255, 255, 255, 0.06f), Color(0, 0, 0, 0.14f)));
+        fill();
+        for (const Streak& st : fStreaks)
+        {
+            beginPath();
+            rect(x + st.x * w, y + st.y * h, st.len * w, 1.f);
+            fillColor(st.light ? Color(255, 255, 255, st.alpha / 255.f) : Color(0, 0, 0, st.alpha / 255.f));
+            fill();
+        }
+    }
+
+    static std::filesystem::path settingsFile()
+    {
+        return presetDir().parent_path() / "settings.txt";
+    }
+
+    void loadSettings()
+    {
+        std::ifstream in(settingsFile());
+        std::string line;
+        while (std::getline(in, line))
+            if (line.rfind("theme=", 0) == 0)
+                gTheme = line.substr(6) == "dark" ? &kThemeGunmetal : &kThemeCream;
+    }
+
+    void saveSettings()
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(settingsFile().parent_path(), ec);
+        std::ofstream out(settingsFile(), std::ios::trunc);
+        out << "theme=" << (gTheme->brushed ? "dark" : "light") << "\n";
     }
 
     void onNanoDisplay() override
@@ -667,54 +740,56 @@ protected:
 
         beginPath();
         rect(0, 0, kW, kH);
-        fillColor(kBg);
+        fillColor(gTheme->bg);
         fill();
+        if (gTheme->brushed)
+            drawBrushed(0, 0, kW, kH);
 
         // header
-        label(kMargin + 2.f, 30.f, "lxkick", 30.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 2.f, 30.f, "lxkick", 30.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
         beginPath();
         rect(kMargin + 104.f, 14.f, 1.5f, 32.f);
-        fillColor(kText);
+        fillColor(gTheme->text);
         fill();
-        label(kMargin + 116.f, 24.f, "KICK VOICE +", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
-        label(kMargin + 116.f, 38.f, "SEQUENCER", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 116.f, 24.f, "KICK VOICE +", 11.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 116.f, 38.f, "SEQUENCER", 11.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
 
         // [byte] badge, top right
         beginPath();
         roundedRect(kW - kMargin - 92.f, 12.f, 92.f, 32.f, 4.f);
-        fillColor(kDisplay);
+        fillColor(gTheme->display);
         fill();
-        label(kW - kMargin - 46.f, 28.f, "[byte]", 17.f, Color(220, 220, 220), ALIGN_CENTER | ALIGN_MIDDLE);
+        label(kW - kMargin - 46.f, 28.f, "[byte]", 17.f, gTheme->badgeTxt, ALIGN_CENTER | ALIGN_MIDDLE);
 
         // sound sections
         for (const Section& s : fSections)
         {
             beginPath();
             roundedRect(s.x, s.y, s.w, s.h, 8.f);
-            fillColor(kPanel);
+            fillColor(panelFill());
             fill();
-            strokeColor(kPanelEdge);
+            strokeColor(gTheme->panelEdge);
             strokeWidth(1.f);
             stroke();
-            label(s.x + s.w * 0.5f, s.y + 12.f, s.name, 11.f, kText, ALIGN_CENTER | ALIGN_MIDDLE);
+            label(s.x + s.w * 0.5f, s.y + 12.f, s.name, 11.f, gTheme->text, ALIGN_CENTER | ALIGN_MIDDLE);
         }
 
         // sequencer panel
         beginPath();
         roundedRect(kMargin, kSeqY, kW - 2 * kMargin, kSeqH, 8.f);
-        fillColor(kPanel);
+        fillColor(panelFill());
         fill();
-        strokeColor(kPanelEdge);
+        strokeColor(gTheme->panelEdge);
         strokeWidth(1.f);
         stroke();
-        label(kMargin + 12.f, kSeqY + 14.f, "SEQUENCER", 11.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
-        label(kMargin + 12.f, kSeqY + 40.f, "BAR", 10.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
-        label(kW - kMargin - 12.f, kSeqY + 14.f, "click: step on/off   right-click: edit step   drag knobs, double-click to reset", 10.f, kDim, ALIGN_RIGHT | ALIGN_MIDDLE);
+        label(kMargin + 12.f, kSeqY + 14.f, "SEQUENCER", 11.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 12.f, kSeqY + 40.f, "BAR", 10.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kW - kMargin - 12.f, kSeqY + 14.f, "click: step on/off   right-click: edit step   drag knobs, double-click to reset", 10.f, gTheme->dim, ALIGN_RIGHT | ALIGN_MIDDLE);
 
         char buf[32];
         std::snprintf(buf, sizeof(buf), "STEP %d", fSelStep + 1);
-        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 12.f, buf, 13.f, kText, ALIGN_LEFT | ALIGN_MIDDLE);
-        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 30.f, selStep().active ? "on" : "off", 11.f, selStep().active ? kAccent : kDim, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 12.f, buf, 13.f, gTheme->text, ALIGN_LEFT | ALIGN_MIDDLE);
+        label(kMargin + 14.f, kSeqY + kSeqH - kCellH + 30.f, selStep().active ? "on" : "off", 11.f, selStep().active ? gTheme->accent : gTheme->dim, ALIGN_LEFT | ALIGN_MIDDLE);
 
         const int len = std::max(1, std::min(64, (int)(fParams[kParamSeqLength] + 0.5f)));
         const int cur = (int)fParams[kParamCurStep];
@@ -739,11 +814,14 @@ protected:
                 {
                     beginPath();
                     circle(c.x + c.w - 7.f, c.y + 7.f, 2.5f);
-                    fillColor(kAccent2);
+                    fillColor(gTheme->accent2);
                     fill();
                 }
                 break; }
             case C_TRIG:
+                break;
+            case C_THEME:
+                drawButton(c, gTheme->brushed ? "LIGHT" : "DARK", false, true);
                 break;
             case C_PRE_PREV:
                 drawButton(c, "<", false, true);
@@ -760,21 +838,21 @@ protected:
             case C_PRE_NAME: {
                 beginPath();
                 roundedRect(c.x, c.y, c.w, c.h, 4.f);
-                fillColor(kDisplay);
+                fillColor(gTheme->display);
                 fill();
                 std::string n = fPresetName + (fPresetModified ? " *" : "");
                 if (n.size() > 26) n = n.substr(0, 25) + "~";
                 save();
                 scissor(c.x + 4.f, c.y, c.w - 8.f, c.h);
                 fontSize(16.f);
-                fillColor(kAmber);
+                fillColor(gTheme->displayTxt);
                 textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
                 text(c.x + c.w * 0.5f, c.y + c.h * 0.5f + 1.f, n.c_str(), nullptr);
                 restore();
                 if (fPresetIndex >= 0)
                 {
                     std::snprintf(buf, sizeof(buf), "%d/%d", fPresetIndex + 1, (int)fPresetList.size());
-                    label(c.x + c.w - 6.f, c.y + c.h - 7.f, buf, 8.5f, Color(150, 110, 50), ALIGN_RIGHT | ALIGN_MIDDLE);
+                    label(c.x + c.w - 6.f, c.y + c.h - 7.f, buf, 8.5f, gTheme->displayDim, ALIGN_RIGHT | ALIGN_MIDDLE);
                 }
                 break; }
             case C_CLEAR:
@@ -784,7 +862,7 @@ protected:
                 drawButton(c, "4 on floor", false, true);
                 break;
             case C_RAND_SOUND:
-                drawButton(c, "RANDOM SOUND", false, true, true);
+                drawButton(c, "RANDOM", false, true, true);
                 break;
             case C_RAND_SEQ:
                 drawButton(c, "Random", false, true, true);
@@ -900,6 +978,12 @@ protected:
 
         case C_RAND_SOUND:
             randomizeSound();
+            return true;
+
+        case C_THEME:
+            gTheme = gTheme->brushed ? &kThemeCream : &kThemeGunmetal;
+            saveSettings();
+            repaint();
             return true;
 
         case C_PRE_PREV:
@@ -1396,6 +1480,9 @@ private:
     int fLastClickCtrl = -1;
     uint fLastClickTime = 0;
     bool fTrigDown = false;
+
+    struct Streak { float x, y, len; bool light; int alpha; };
+    std::vector<Streak> fStreaks;
 
     std::vector<PresetEntry> fPresetList;
     int fPresetIndex = 0;
